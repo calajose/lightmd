@@ -10,6 +10,24 @@ and this project adheres to [Semantic Versioning][semver].
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-11-28
+
+### Added
+
+- Tablas **Rich Box** en el propio `tk.Text` (`build_table_visual_lines`): marco Unicode continuo (`┌─┬─┐`, `╞═╪═╡`, `└─┴─┘`), cabecera con tipografía en negrita y fondo destacado (`table_header`), filas con *zebra striping* (`table_row_even` / `table_row_odd`) y bordes atenuados (`table_border`), sin crear ninguna sub-ventana X11.
+- Soporte de **Markdown inline dentro de las celdas de tabla**: negrita, cursiva, tachado, código en línea con color de acento (`table_code`) y enlaces/imágenes clicables (`table_link`), midiendo el ancho real por texto visible.
+- Ajuste multilínea por celda (*word-wrap* hasta `MAX_CELL_LINES = 4` líneas de `MAX_CELL_CHARS = 48` caracteres) en lugar de cortar las celdas largas en una sola línea.
+
+### Changed
+
+- El documento principal vuelve a usar `wrap="word"` para que los párrafos, citas y listas se ajusten al ancho de la ventana, manteniendo `wrap="none"` únicamente en los tags de tablas y bloques de código.
+- Bloques de código renderizados como cajas rectangulares continuas de ancho uniforme (`MIN_CODE_BOX_CHARS = 64`), con barra superior para el nombre del lenguaje (`code_lang`).
+- Colapso inteligente de líneas en blanco (`blank`) para evitar huecos verticales duplicados tras encabezados, tablas, bloques de código y separadores.
+
+### Notes
+
+- Última versión de la rama Python/Tkinter compatible con sistemas de 32 bits.
+
 ## [0.4.0] - 2026-11-17
 
 ### Fixed

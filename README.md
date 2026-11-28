@@ -7,7 +7,7 @@ Visor Markdown ligero hecho con Python y Tkinter.
 - Apertura de archivos `.md`, `.markdown`, `.mdown`, `.mkd` y `.txt`.
 - Encabezados, listas (ordenadas y no ordenadas), tareas, citas y bloques de código.
 - Negrita, cursiva, código en línea, enlaces, imágenes y tachado.
-- Tablas Markdown como texto monoespaciado alineado (ligero, sin widgets embebidos), con celdas truncadas y resumen de filas en tablas enormes.
+- Tablas Markdown **Rich Box** (marco continuo, cabecera destacada, *zebra striping*, Markdown inline en celdas y celdas multilínea, sin widgets embebidos).
 - Modo claro y oscuro (`Ctrl+D`) instantáneo, sin re-renderizar el documento.
 - Búsqueda con `Ctrl+F` (limitada a 2000 coincidencias por búsqueda).
 - Recarga con `F5`.

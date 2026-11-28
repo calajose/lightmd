@@ -23,9 +23,11 @@ from lightmd.viewer import (
     _is_dark_linux,
     _is_dark_macos,
     _is_dark_windows,
+    build_table_visual_lines,
     detect_system_dark_mode,
     format_table_as_text,
     MAX_CELL_CHARS,
+    MAX_CELL_LINES,
     MAX_COL_PX,
     MAX_FILE_BYTES,
     MAX_SEARCH_MATCHES,
@@ -37,7 +39,7 @@ from lightmd.viewer import (
 # ── Import / version ─────────────────────────────────────────────
 
 def test_version() -> None:
-    assert __version__ == "0.4.0"
+    assert __version__ == "0.5.0"
 
 
 def test_table_limits() -> None:
@@ -47,6 +49,7 @@ def test_table_limits() -> None:
 
 def test_render_limits() -> None:
     assert MAX_CELL_CHARS > 0
+    assert MAX_CELL_LINES >= 2
     assert MAX_FILE_BYTES > 0
     assert MAX_SEARCH_MATCHES > 0
     assert 0 < RENDER_CHUNK_BLOCKS <= 1000
@@ -491,7 +494,7 @@ def test_fit_cell_truncates_long_cell() -> None:
     assert result.endswith("…")
 
 
-# ── format_table_as_text ─────────────────────────────────────────
+# ── format_table_as_text / build_table_visual_lines ──────────────
 
 def test_format_table_as_text_empty() -> None:
     assert format_table_as_text([]) == []
@@ -499,35 +502,63 @@ def test_format_table_as_text_empty() -> None:
 
 def test_format_table_as_text_alignment() -> None:
     lines = format_table_as_text([["A", "B"], ["1", "22"]])
-    assert lines[0] == "A │ B "
-    assert lines[1] == "──┼───"
-    assert lines[2] == "1 │ 22"
-    assert len(lines) == 3
+    assert lines == [
+        "┌───┬────┐",
+        "│ A │ B  │",
+        "╞═══╪════╡",
+        "│ 1 │ 22 │",
+        "└───┴────┘",
+    ]
+    assert len({len(line) for line in lines}) == 1
 
 
 def test_format_table_as_text_single_row() -> None:
-    assert format_table_as_text([["only"]]) == ["only", "────"]
+    assert format_table_as_text([["only"]]) == [
+        "┌──────┐",
+        "│ only │",
+        "╞══════╡",
+        "└──────┘",
+    ]
 
 
 def test_format_table_as_text_pads_missing_cells() -> None:
     lines = format_table_as_text([["A", "B", "C"], ["1"]])
-    assert lines[2].count("│") == 2
-    assert lines[2].startswith("1")
+    assert lines[3].count("│") == 4
+    assert lines[3].startswith("│ 1 ")
+    assert len({len(line) for line in lines}) == 1
 
 
-def test_format_table_as_text_truncates_long_cells() -> None:
-    long_cell = "x" * (MAX_CELL_CHARS + 20)
-    lines = format_table_as_text([["h"], [long_cell]])
-    cell = lines[2].strip()
-    assert len(cell) == MAX_CELL_CHARS
-    assert cell.endswith("…")
+def test_format_table_as_text_wraps_long_cells() -> None:
+    long_cell = "palabra " * 20
+    lines = format_table_as_text([["Cabecera"], [long_cell]], max_cell_chars=24)
+    # Top border + header + header_sep + >=2 wrapped data lines + bottom border
+    assert len(lines) >= 6
+    assert len({len(line) for line in lines}) == 1
+
+
+def test_format_table_as_text_inline_markdown_measured_by_visible_text() -> None:
+    vlines = build_table_visual_lines(
+        [["Opción", "Valor"], ["`**--foo**`", "[enlace](https://example.com)"]]
+    )
+    assert len({len(v.text) for v in vlines}) == 1
+    data_row = vlines[3]
+    assert data_row.bg_tag == "table_row_even"
+    assert data_row.cells[1].text == "enlace"
+    assert data_row.cells[1].nodes[0].kind == "link"
+    assert data_row.cells[1].nodes[0].target == "https://example.com"
+
+
+def test_format_table_as_text_zebra_striping_tags() -> None:
+    vlines = build_table_visual_lines([["H"], ["r0"], ["r1"], ["r2"]])
+    data_tags = [v.bg_tag for v in vlines if v.kind.startswith("table_row_")]
+    assert data_tags == ["table_row_even", "table_row_odd", "table_row_even"]
 
 
 def test_format_table_as_text_limits_rows() -> None:
-    rows = [["h"]] + [["v%d" % index] for index in range(MAX_TABLE_ROWS + 5)]
+    rows = [["Cabecera"]] + [["v%d" % index] for index in range(MAX_TABLE_ROWS + 5)]
     lines = format_table_as_text(rows)
-    assert len(lines) == 2 + MAX_TABLE_ROWS + 1
-    assert lines[-1] == "… y 5 filas más"
+    assert any("5 filas más" in line for line in lines)
+    assert len({len(line) for line in lines}) == 1
 
 
 def test_format_table_as_text_is_plain_text() -> None:

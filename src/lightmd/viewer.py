@@ -16,14 +16,15 @@ import time
 import tkinter as tk
 import traceback
 import webbrowser
+from dataclasses import dataclass, field
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 from tkinter.font import Font
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Tuple
 
 from lightmd import diagnostics
 from lightmd.diagnostics import Diagnostics
-from lightmd.parser import Block, InlineNode, parse_markdown
+from lightmd.parser import Block, InlineNode, parse_inline, parse_markdown
 
 
 def _cap_cell(text: str, max_chars: int = 40) -> str:
@@ -35,7 +36,9 @@ def _cap_cell(text: str, max_chars: int = 40) -> str:
 
 MAX_COL_PX = 480
 MAX_TABLE_ROWS = 500
-MAX_CELL_CHARS = 40
+MAX_CELL_CHARS = 48
+MAX_CELL_LINES = 4
+MIN_CODE_BOX_CHARS = 64
 MAX_FILE_BYTES = 8 * 1000 * 1000
 RENDER_CHUNK_BLOCKS = 200
 MAX_SEARCH_MATCHES = 2000
@@ -49,48 +52,251 @@ def _fit_cell(text: str, width: int) -> str:
     return _cap_cell(text, width).ljust(width)
 
 
-def _format_row(cells: List[str], widths: List[int]) -> str:
-    parts = []
-    for index, width in enumerate(widths):
-        cell = cells[index] if index < len(cells) else ""
-        parts.append(_fit_cell(cell, width))
-    return " │ ".join(parts)
+@dataclass
+class TableCellSegment:
+    nodes: List[InlineNode] = field(default_factory=list)
+    text: str = ""
+    padding: int = 0
 
 
-def format_table_as_text(
-    rows: List[List[str]], max_cell_chars: int = MAX_CELL_CHARS
-) -> List[str]:
-    """Convierte las filas de una tabla Markdown en líneas alineadas de texto.
+@dataclass
+class TableVisualLine:
+    kind: str
+    text: str
+    bg_tag: str
+    cells: List[TableCellSegment] = field(default_factory=list)
 
-    No crea ningún widget: elimina las ventanas X hijas dentro del ``Text``,
-    que eran el origen del tráfico gráfico desmedido en Xwayland.
-    """
+
+def _normalize_cell_nodes(raw_cell: str) -> List[InlineNode]:
+    nodes = parse_inline(raw_cell.strip())
+    normalized: List[InlineNode] = []
+    for node in nodes:
+        if node.kind == "image":
+            display = f"[{node.content}]" if node.content else "[img]"
+            normalized.append(InlineNode("image", display, target=node.target))
+        else:
+            normalized.append(node)
+    return normalized
+
+
+def _nodes_visible_text(nodes: List[InlineNode]) -> str:
+    return "".join(node.content for node in nodes)
+
+
+def _chars_to_nodes(chars: List[Tuple[str, str, str]]) -> List[InlineNode]:
+    if not chars:
+        return []
+    nodes: List[InlineNode] = []
+    cur_kind = chars[0][1]
+    cur_target = chars[0][2]
+    buf: List[str] = []
+    for ch, kind, target in chars:
+        if kind == cur_kind and target == cur_target:
+            buf.append(ch)
+        else:
+            nodes.append(InlineNode(cur_kind, "".join(buf), target=cur_target))
+            cur_kind = kind
+            cur_target = target
+            buf = [ch]
+    if buf:
+        nodes.append(InlineNode(cur_kind, "".join(buf), target=cur_target))
+    return nodes
+
+
+def _wrap_inline_nodes(
+    nodes: List[InlineNode],
+    width: int,
+    max_lines: int = MAX_CELL_LINES,
+) -> List[List[InlineNode]]:
+    width = max(1, width)
+    visible = _nodes_visible_text(nodes)
+    if len(visible) <= width:
+        return [nodes]
+
+    styled_chars: List[Tuple[str, str, str]] = []
+    for node in nodes:
+        for ch in node.content:
+            styled_chars.append((ch, node.kind, node.target))
+
+    lines: List[List[InlineNode]] = []
+    while styled_chars:
+        if lines:
+            while styled_chars and styled_chars[0][0] == " ":
+                styled_chars.pop(0)
+        if not styled_chars:
+            break
+
+        if len(styled_chars) <= width:
+            lines.append(_chars_to_nodes(styled_chars))
+            break
+
+        if len(lines) == max_lines - 1:
+            cutoff = max(0, width - 1)
+            chunk = styled_chars[:cutoff]
+            while chunk and chunk[-1][0] == " ":
+                chunk.pop()
+            tail_kind = chunk[-1][1] if chunk else "text"
+            tail_target = chunk[-1][2] if chunk else ""
+            chunk.append(("…", tail_kind, tail_target))
+            lines.append(_chars_to_nodes(chunk))
+            break
+
+        window = styled_chars[: width + 1]
+        split_at = -1
+        for idx in range(len(window) - 1, 0, -1):
+            if window[idx][0] == " ":
+                split_at = idx
+                break
+
+        if split_at > 0:
+            chunk = styled_chars[:split_at]
+            while chunk and chunk[-1][0] == " ":
+                chunk.pop()
+            styled_chars = styled_chars[split_at + 1 :]
+        else:
+            chunk = styled_chars[:width]
+            styled_chars = styled_chars[width:]
+
+        lines.append(_chars_to_nodes(chunk))
+
+    return lines or [[]]
+
+
+def build_table_visual_lines(
+    rows: List[List[str]],
+    max_cell_chars: int = MAX_CELL_CHARS,
+    max_cell_lines: int = MAX_CELL_LINES,
+) -> List[TableVisualLine]:
+    """Construye la representación visual Rich Box de una tabla Markdown."""
     if not rows:
         return []
 
-    header = [cell.strip() for cell in rows[0]]
-    body = [[cell.strip() for cell in row] for row in rows[1:]]
+    max_cell_chars = max(1, max_cell_chars)
+    header_raw = rows[0]
+    col_count = len(header_raw)
+    if col_count == 0:
+        return []
 
+    body_raw = rows[1:]
     hidden_rows = 0
-    if len(body) > MAX_TABLE_ROWS:
-        hidden_rows = len(body) - MAX_TABLE_ROWS
-        body = body[:MAX_TABLE_ROWS]
+    if len(body_raw) > MAX_TABLE_ROWS:
+        hidden_rows = len(body_raw) - MAX_TABLE_ROWS
+        body_raw = body_raw[:MAX_TABLE_ROWS]
 
-    widths = []
-    for index in range(len(header)):
-        cells = [header[index]] + [row[index] for row in body if index < len(row)]
-        longest = max(len(cell) for cell in cells)
-        widths.append(max(1, min(longest, max_cell_chars)))
+    header_nodes = [_normalize_cell_nodes(cell) for cell in header_raw]
+    body_nodes: List[List[List[InlineNode]]] = []
+    for row in body_raw:
+        parsed_row: List[List[InlineNode]] = []
+        for idx in range(col_count):
+            cell_text = row[idx] if idx < len(row) else ""
+            parsed_row.append(_normalize_cell_nodes(cell_text))
+        body_nodes.append(parsed_row)
 
-    lines = [
-        _format_row(header, widths),
-        "─┼─".join("─" * width for width in widths),
-    ]
-    for row in body:
-        lines.append(_format_row(row, widths))
+    widths: List[int] = []
+    for idx in range(col_count):
+        col_lengths = [len(_nodes_visible_text(header_nodes[idx]))]
+        for parsed_row in body_nodes:
+            col_lengths.append(len(_nodes_visible_text(parsed_row[idx])))
+        widths.append(max(1, min(max(col_lengths), max_cell_chars)))
+
     if hidden_rows:
-        lines.append("… y %d filas más" % hidden_rows)
-    return lines
+        summary_text = "… y %d filas más" % hidden_rows
+        min_inner = len(summary_text) + 2
+        current_inner = sum(w + 2 for w in widths) + (col_count - 1)
+        if current_inner < min_inner:
+            widths[-1] += min_inner - current_inner
+
+    visual_lines: List[TableVisualLine] = []
+
+    top_border = "┌" + "┬".join("─" * (w + 2) for w in widths) + "┐"
+    visual_lines.append(TableVisualLine(kind="top", text=top_border, bg_tag="table_header"))
+
+    def _emit_row(
+        row_cells: List[List[InlineNode]],
+        line_kind: str,
+        bg_tag: str,
+    ) -> None:
+        wrapped_cols = [
+            _wrap_inline_nodes(row_cells[idx], widths[idx], max_lines=max_cell_lines)
+            for idx in range(col_count)
+        ]
+        row_height = max(len(col_lines) for col_lines in wrapped_cols)
+        for sub_idx in range(row_height):
+            segments: List[TableCellSegment] = []
+            text_parts: List[str] = []
+            for col_idx in range(col_count):
+                col_lines = wrapped_cols[col_idx]
+                line_nodes = col_lines[sub_idx] if sub_idx < len(col_lines) else []
+                vis_text = _nodes_visible_text(line_nodes)
+                pad = max(0, widths[col_idx] - len(vis_text))
+                segments.append(TableCellSegment(nodes=line_nodes, text=vis_text, padding=pad))
+                text_parts.append(" " + vis_text + (" " * pad) + " ")
+            full_line = "│" + "│".join(text_parts) + "│"
+            visual_lines.append(
+                TableVisualLine(kind=line_kind, text=full_line, bg_tag=bg_tag, cells=segments)
+            )
+
+    _emit_row(header_nodes, "header", "table_header")
+
+    header_sep = "╞" + "╪".join("═" * (w + 2) for w in widths) + "╡"
+    visual_lines.append(
+        TableVisualLine(kind="header_sep", text=header_sep, bg_tag="table_header")
+    )
+
+    last_bg = "table_header"
+    for row_idx, parsed_row in enumerate(body_nodes):
+        bg_tag = "table_row_even" if row_idx % 2 == 0 else "table_row_odd"
+        last_bg = bg_tag
+        _emit_row(parsed_row, bg_tag, bg_tag)
+
+    if hidden_rows:
+        inner_width = sum(w + 2 for w in widths) + (col_count - 1)
+        summary_msg = _cap_cell("… y %d filas más" % hidden_rows, max(1, inner_width - 2))
+        pad = max(0, (inner_width - 2) - len(summary_msg))
+        summary_sep = "├" + "┴".join("─" * (w + 2) for w in widths) + "┤"
+        visual_lines.append(
+            TableVisualLine(kind="summary_sep", text=summary_sep, bg_tag=last_bg)
+        )
+        summary_line = "│ " + summary_msg + (" " * pad) + " │"
+        visual_lines.append(
+            TableVisualLine(
+                kind="summary",
+                text=summary_line,
+                bg_tag="table_header",
+                cells=[
+                    TableCellSegment(
+                        nodes=[InlineNode("text", summary_msg)],
+                        text=summary_msg,
+                        padding=pad,
+                    )
+                ],
+            )
+        )
+        bottom_summary = "└" + ("─" * inner_width) + "┘"
+        visual_lines.append(
+            TableVisualLine(kind="bottom", text=bottom_summary, bg_tag="table_header")
+        )
+    else:
+        bottom_border = "└" + "┴".join("─" * (w + 2) for w in widths) + "┘"
+        visual_lines.append(
+            TableVisualLine(kind="bottom", text=bottom_border, bg_tag=last_bg)
+        )
+
+    return visual_lines
+
+
+def format_table_as_text(
+    rows: List[List[str]],
+    max_cell_chars: int = MAX_CELL_CHARS,
+    max_cell_lines: int = MAX_CELL_LINES,
+) -> List[str]:
+    """Convierte las filas de una tabla Markdown en líneas Rich Box alineadas."""
+    return [
+        line.text
+        for line in build_table_visual_lines(
+            rows, max_cell_chars=max_cell_chars, max_cell_lines=max_cell_lines
+        )
+    ]
 
 
 APP_NAME = "LightMD Viewer"
@@ -201,6 +407,7 @@ class MarkdownViewer(tk.Tk):
         self._render_status = "Listo"
         self._render_started = 0.0
         self._pending_code_block: Optional[dict] = None
+        self._last_block_kind = ""
         self._closing = False
         self._diagnostics = Diagnostics(metrics=debug)
 
@@ -271,8 +478,13 @@ class MarkdownViewer(tk.Tk):
         self.font_h3 = Font(family="Sans", size=15, weight="bold")
         self.font_h4 = Font(family="Sans", size=13, weight="bold")
         self.font_code = Font(family="Monospace", size=10)
+        self.font_code_bold = Font(family="Monospace", size=10, weight="bold")
+        self.font_code_italic = Font(family="Monospace", size=10, slant="italic")
+        self.font_code_link = Font(family="Monospace", size=10, underline=True)
+        self.font_code_strike = Font(family="Monospace", size=10, overstrike=True)
         self.font_link = Font(family="Sans", size=11, underline=True)
         self.font_strikethrough = Font(family="Sans", size=11, overstrike=True)
+        self.font_blank = Font(family="Sans", size=6)
 
     def _build_ui(self) -> None:
         self.toolbar = ttk.Frame(self)
@@ -312,7 +524,7 @@ class MarkdownViewer(tk.Tk):
 
         self.text = tk.Text(
             content,
-            wrap="none",
+            wrap="word",
             padx=22,
             pady=18,
             relief="flat",
@@ -326,7 +538,7 @@ class MarkdownViewer(tk.Tk):
         v_scrollbar.config(command=self.text.yview)
         self.text.configure(state="disabled")
 
-        for tag in ("link", "image"):
+        for tag in ("link", "image", "table_link"):
             self.text.tag_bind(tag, "<Enter>", lambda _: self.text.configure(cursor="hand2"))
             self.text.tag_bind(tag, "<Leave>", lambda _: self.text.configure(cursor="arrow"))
 
@@ -368,16 +580,28 @@ class MarkdownViewer(tk.Tk):
             bg = "#202124"
             fg = "#e8eaed"
             code_bg = "#2b2d31"
+            code_header_bg = "#35383f"
             quote_fg = "#bdc1c6"
             link_fg = "#8ab4f8"
             select_bg = "#3f51b5"
+            table_header_bg = "#35383f"
+            table_even_bg = "#282a2e"
+            table_odd_bg = "#2f3238"
+            table_border_fg = "#6e7681"
+            table_code_fg = "#7dd3fc"
         else:
             bg = "#ffffff"
             fg = "#202124"
-            code_bg = "#f3f4f6"
+            code_bg = "#f1f5f9"
+            code_header_bg = "#e2e8f0"
             quote_fg = "#5f6368"
             link_fg = "#1a73e8"
             select_bg = "#b3d4fc"
+            table_header_bg = "#e2e8f0"
+            table_even_bg = "#f8fafc"
+            table_odd_bg = "#eef2f6"
+            table_border_fg = "#94a3b8"
+            table_code_fg = "#0f766e"
 
         self.configure(bg=bg)
         self.text.configure(
@@ -387,13 +611,14 @@ class MarkdownViewer(tk.Tk):
             selectbackground=select_bg,
         )
 
-        self.text.tag_configure("normal", font=self.font_normal, foreground=fg, spacing1=2, spacing3=2)
+        self.text.tag_configure("blank", font=self.font_blank, spacing1=0, spacing3=0)
+        self.text.tag_configure("normal", font=self.font_normal, foreground=fg, spacing1=2, spacing3=3)
         self.text.tag_configure("bold", font=self.font_bold, foreground=fg)
         self.text.tag_configure("italic", font=self.font_italic, foreground=fg)
-        self.text.tag_configure("h1", font=self.font_h1, foreground=fg, spacing1=18, spacing3=10)
-        self.text.tag_configure("h2", font=self.font_h2, foreground=fg, spacing1=16, spacing3=8)
-        self.text.tag_configure("h3", font=self.font_h3, foreground=fg, spacing1=14, spacing3=6)
-        self.text.tag_configure("h4", font=self.font_h4, foreground=fg, spacing1=12, spacing3=5)
+        self.text.tag_configure("h1", font=self.font_h1, foreground=fg, spacing1=16, spacing3=8)
+        self.text.tag_configure("h2", font=self.font_h2, foreground=fg, spacing1=14, spacing3=6)
+        self.text.tag_configure("h3", font=self.font_h3, foreground=fg, spacing1=12, spacing3=5)
+        self.text.tag_configure("h4", font=self.font_h4, foreground=fg, spacing1=10, spacing3=4)
         self.text.tag_configure(
             "code",
             font=self.font_code,
@@ -401,8 +626,29 @@ class MarkdownViewer(tk.Tk):
             background=code_bg,
             lmargin1=18,
             lmargin2=18,
-            spacing1=4,
-            spacing3=4,
+            spacing1=0,
+            spacing3=0,
+            wrap="none",
+        )
+        self.text.tag_configure(
+            "code_lang",
+            font=self.font_code_bold,
+            foreground=quote_fg,
+            background=code_header_bg,
+            lmargin1=18,
+            lmargin2=18,
+            spacing1=0,
+            spacing3=0,
+            wrap="none",
+        )
+        self.text.tag_configure(
+            "code_nl",
+            font=self.font_code,
+            lmargin1=18,
+            lmargin2=18,
+            spacing1=0,
+            spacing3=0,
+            wrap="none",
         )
         self.text.tag_configure(
             "quote",
@@ -410,23 +656,52 @@ class MarkdownViewer(tk.Tk):
             foreground=quote_fg,
             lmargin1=22,
             lmargin2=22,
-            spacing1=4,
-            spacing3=4,
+            spacing1=3,
+            spacing3=3,
         )
         self.text.tag_configure("link", font=self.font_link, foreground=link_fg)
         self.text.tag_configure("strikethrough", font=self.font_strikethrough, foreground=fg)
         self.text.tag_configure("image", font=self.font_link, foreground=link_fg)
+
+        for row_tag, row_bg in (
+            ("table_header", table_header_bg),
+            ("table_row_even", table_even_bg),
+            ("table_row_odd", table_odd_bg),
+        ):
+            self.text.tag_configure(
+                row_tag,
+                font=self.font_code,
+                foreground=fg,
+                background=row_bg,
+                lmargin1=12,
+                lmargin2=12,
+                spacing1=0,
+                spacing2=0,
+                spacing3=0,
+                wrap="none",
+            )
+
         self.text.tag_configure(
             "table",
             font=self.font_code,
             foreground=fg,
             lmargin1=12,
             lmargin2=12,
-            spacing1=2,
-            spacing3=2,
+            spacing1=0,
+            spacing2=0,
+            spacing3=0,
+            wrap="none",
         )
-        self.text.tag_configure("code_lang", font=self.font_bold, foreground=quote_fg, lmargin1=18)
-        self.text.tag_configure("hr", foreground=quote_fg, spacing1=8, spacing3=8)
+        self.text.tag_configure("table_border", font=self.font_code, foreground=table_border_fg)
+        self.text.tag_configure("table_header_text", font=self.font_code_bold, foreground=fg)
+        self.text.tag_configure("table_bold", font=self.font_code_bold, foreground=fg)
+        self.text.tag_configure("table_italic", font=self.font_code_italic, foreground=fg)
+        self.text.tag_configure("table_strikethrough", font=self.font_code_strike, foreground=fg)
+        self.text.tag_configure("table_code", font=self.font_code_bold, foreground=table_code_fg)
+        self.text.tag_configure("table_link", font=self.font_code_link, foreground=link_fg)
+        self.text.tag_configure("table_summary", font=self.font_code_italic, foreground=quote_fg)
+
+        self.text.tag_configure("hr", foreground=quote_fg, spacing1=8, spacing3=8, wrap="none")
         self.text.tag_configure("search", background="#ffd54f", foreground="#000000")
         self.text.tag_configure("search_current", background="#ff9800", foreground="#000000")
 
@@ -503,6 +778,7 @@ class MarkdownViewer(tk.Tk):
         self._render_status = status_text or "Listo"
         self._render_started = time.monotonic()
         self._pending_code_block = None
+        self._last_block_kind = ""
 
         self.text.configure(state="normal")
 
@@ -556,15 +832,31 @@ class MarkdownViewer(tk.Tk):
     def _render_block(self, block: Block) -> None:
         if block.kind == "code_open":
             self._pending_code_block = {"lang": block.code_language, "lines": []}
+            self._last_block_kind = "code_open"
+            return
         elif block.kind == "code_line":
             if self._pending_code_block is not None:
                 self._pending_code_block["lines"].append(block.text)
+            self._last_block_kind = "code_line"
+            return
         elif block.kind == "code_close":
             if self._pending_code_block is not None:
                 self._insert_code_block(self._pending_code_block)
                 self._pending_code_block = None
+            self._last_block_kind = "code_close"
+            return
         elif block.kind == "blank":
-            self.text.insert("end", "\n")
+            if self._last_block_kind not in (
+                "",
+                "blank",
+                "heading",
+                "hr",
+                "table",
+                "code_close",
+            ):
+                self.text.insert("end", "\n", "blank")
+                self._last_block_kind = "blank"
+            return
         elif block.kind == "hr":
             self.text.insert("end", "─" * 64 + "\n", "hr")
         elif block.kind == "heading":
@@ -594,17 +886,26 @@ class MarkdownViewer(tk.Tk):
         elif block.kind == "table":
             self._insert_table(block)
 
-    def _insert_code_block(self, block_data: dict) -> None:
-        language = block_data["lang"]
-        if language:
-            self.text.insert("end", language + "\n", "code_lang")
+        self._last_block_kind = block.kind
 
-        lines = block_data["lines"]
-        if lines:
-            self.text.insert("end", "\n".join(lines) + "\n", "code")
-        else:
-            self.text.insert("end", "\n", "code")
-        self.text.insert("end", "\n")
+    def _insert_code_block(self, block_data: dict) -> None:
+        language = block_data["lang"].strip()
+        lines = block_data["lines"] or [""]
+        inner_width = max(
+            [len(line) for line in lines] + [len(language), MIN_CODE_BOX_CHARS]
+        )
+
+        if language:
+            header_line = "  " + language.ljust(inner_width) + "  "
+            self.text.insert("end", header_line, "code_lang")
+            self.text.insert("end", "\n", "code_nl")
+
+        for line in lines:
+            padded_line = "  " + line.ljust(inner_width) + "  "
+            self.text.insert("end", padded_line, "code")
+            self.text.insert("end", "\n", "code_nl")
+
+        self.text.insert("end", "\n", "blank")
 
     def _insert_inline(self, nodes: List[InlineNode], base_tag: str = "normal") -> None:
         for node in nodes:
@@ -630,6 +931,30 @@ class MarkdownViewer(tk.Tk):
                 self.text.insert("end", display, (base_tag, "image", tag_name))
                 self.text.tag_bind(tag_name, "<Button-1>", lambda _, t=node.target: self.open_link(t))
 
+    def _insert_table_inline_node(
+        self, node: InlineNode, row_tag: str, is_header: bool
+    ) -> None:
+        base_style = "table_header_text" if is_header else row_tag
+        if node.kind == "text":
+            tags: tuple = (row_tag, "table_header_text") if is_header else (row_tag,)
+            self.text.insert("end", node.content, tags)
+        elif node.kind == "bold":
+            self.text.insert("end", node.content, (row_tag, "table_bold"))
+        elif node.kind == "italic":
+            self.text.insert("end", node.content, (row_tag, "table_italic"))
+        elif node.kind == "strikethrough":
+            self.text.insert("end", node.content, (row_tag, "table_strikethrough"))
+        elif node.kind == "code":
+            self.text.insert("end", node.content, (row_tag, "table_code"))
+        elif node.kind in ("link", "image"):
+            prefix = "link" if node.kind == "link" else "img"
+            tag_name = f"{prefix}_{len(self.link_targets)}"
+            self.link_targets[tag_name] = node.target
+            self.text.insert("end", node.content, (row_tag, base_style, "table_link", tag_name))
+            self.text.tag_bind(
+                tag_name, "<Button-1>", lambda _, t=node.target: self.open_link(t)
+            )
+
     def _insert_table(self, block: Block) -> None:
         if not block.table_data:
             return
@@ -641,13 +966,33 @@ class MarkdownViewer(tk.Tk):
             except Exception as exc:
                 diagnostics.append_entry("Tabla degradada a texto por error de grid: %s" % exc)
 
-        lines = format_table_as_text(block.table_data)
-        if not lines:
+        visual_lines = build_table_visual_lines(block.table_data)
+        if not visual_lines:
             return
 
-        for line in lines:
-            self.text.insert("end", line + "\n", "table")
-        self.text.insert("end", "\n")
+        for vline in visual_lines:
+            row_tag = vline.bg_tag
+            if vline.kind in ("top", "header_sep", "summary_sep", "bottom"):
+                self.text.insert("end", vline.text, (row_tag, "table_border"))
+                self.text.insert("end", "\n", "table")
+            elif vline.kind == "summary":
+                seg = vline.cells[0]
+                self.text.insert("end", "│ ", (row_tag, "table_border"))
+                self.text.insert("end", seg.text + (" " * seg.padding), (row_tag, "table_summary"))
+                self.text.insert("end", " │", (row_tag, "table_border"))
+                self.text.insert("end", "\n", "table")
+            else:
+                is_header = vline.kind == "header"
+                self.text.insert("end", "│", (row_tag, "table_border"))
+                for seg in vline.cells:
+                    self.text.insert("end", " ", (row_tag,))
+                    for node in seg.nodes:
+                        self._insert_table_inline_node(node, row_tag, is_header)
+                    self.text.insert("end", " " * (seg.padding + 1), (row_tag,))
+                    self.text.insert("end", "│", (row_tag, "table_border"))
+                self.text.insert("end", "\n", "table")
+
+        self.text.insert("end", "\n", "blank")
 
     def _insert_table_grid(self, block: Block) -> None:
         rows = block.table_data
