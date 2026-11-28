@@ -1,57 +1,98 @@
 # LightMD Viewer
 
-Visor Markdown ligero hecho con Python y Tkinter.
+Visor Markdown ultraligero y nativo construido en **Rust** con **`egui` / `eframe`**.
+
+El **mismo código fuente** compila para Linux (Wayland y X11) y para Windows, ambos en
+**64 bits**. Cada sistema produce su propio binario (no existe un ejecutable universal):
+`lightmd` (Linux) y `lightmd.exe` (Windows) se generan por separado con `cargo build`.
+
+## Cambio de tecnología en 0.6.0 (Python → Rust)
+
+A partir de la **0.6.0** LightMD se reescribe por completo en **Rust** y
+**ya no es compatible con sistemas de 32 bits** (solo 64 bits: `x86_64` y
+`aarch64`).
+
+**Motivos del cambio:**
+
+- **Estabilidad:** en versiones anteriores (Tkinter), las tablas y bloques se
+  renderizaban creando widgets embebidos dentro de un `Text` de Tk. Cada uno
+  se traducía en una **sub-ventana X11 real**, lo que provocaba cientos de
+  ventanas hijas en Xwayland y, en equipos con gráficas Intel (i915),
+  **colgones esporádicos del sistema** por GPU hang (`GPU HANG: in Xwayland`).
+  En 0.6.0 todo se dibuja en un único *surface* de `eframe`: es
+  **imposible** por construcción crear sub-ventanas X11 por tabla o bloque.
+- **Rendimiento:** binario nativo compilado, arranque casi instantáneo y
+  consumo de RAM muy inferior a un intérprete de Python + Tkinter.
+- **Multiplataforma:** el mismo código compila y funciona en Linux
+  (Wayland y X11) y Windows, sin dependencias de runtime.
+
+**Última versión compatible con 32 bits:** la **[`v0.5.0`](https://github.com/calajose/lightmd/releases/tag/v0.5.0)**
+en Python + Tkinter. Se mantiene disponible en ese tag para quien la necesite,
+sin soporte activo.
 
 ## Funciones
 
+- **Arranque instantáneo** y bajo consumo de memoria en un único binario nativo.
+- **Soporte nativo de Wayland, X11 y Windows**: todo el documento se dibuja en un único *framebuffer* sin crear sub-ventanas X11 por tabla o bloque.
 - Apertura de archivos `.md`, `.markdown`, `.mdown`, `.mkd` y `.txt`.
-- Encabezados, listas (ordenadas y no ordenadas), tareas, citas y bloques de código.
-- Negrita, cursiva, código en línea, enlaces, imágenes y tachado.
-- Tablas Markdown **Rich Box** (marco continuo, cabecera destacada, *zebra striping*, Markdown inline en celdas y celdas multilínea, sin widgets embebidos).
-- Modo claro y oscuro (`Ctrl+D`) instantáneo, sin re-renderizar el documento.
-- Búsqueda con `Ctrl+F` (limitada a 2000 coincidencias por búsqueda).
-- Recarga con `F5`.
-- Apertura de un archivo desde la línea de comandos.
-- Diagnóstico integrado: log de fallos y de bloqueos del hilo principal.
+- Encabezados con jerarquía tipográfica, listas (ordenadas y no ordenadas), tareas (`[x]` / `[ ]`), citas con barra lateral y bloques de código con botón **«Copiar»**.
+- Negrita, cursiva, código en línea con pastilla de color, enlaces clicables (locales y web), imágenes y tachado.
+- **Tablas gráficas nativas**: bordes redondeados, cabecera destacada, *zebra striping*, líneas divisorias vectoriales de 1 px, alineación por columna (`:---`, `:---:`, `---:`), formato Markdown inline dentro de las celdas, ajuste multilínea y scroll horizontal por tabla.
+- Modo claro y oscuro con autodetección del tema del sistema y cambio en vivo (`Ctrl+D`).
+- Búsqueda rápida en el documento con resaltado y desplazamiento automático (`Ctrl+F`).
+- Control de zoom (`Ctrl++`, `Ctrl+-`, `Ctrl+0`) y recarga rápida (`F5`).
+- Diagnóstico integrado (`--diagnose`, `--debug` y menú **Ayuda → Diagnóstico**).
 
-## Requisitos
+## Requisitos de compilación
 
-- Python 3.8 o superior.
-- Tkinter.
+Solo se necesita el **toolchain de Rust**, que incluye `cargo` (gestor de compilación) y
+`rustc` (compilador) >= 1.80. **No hace falta Python ni ningún runtime**: el resultado es
+un binario autónomo.
 
-En antiX/Debian/Ubuntu:
+### Linux
+
+Arch / CachyOS:
 
 ```bash
-sudo apt install python3 python3-tk
+sudo pacman -S rust
 ```
 
-## Instalación para usuarios finales (Linux)
-
-### Instalar
-
-El instalador crea un entorno virtual privado en
-`~/.local/share/lightmd/venv`, instala LightMD dentro y añade un lanzador
-al menú de aplicaciones. No requiere permisos de root.
+Debian / Ubuntu (o cualquier distro, vía rustup):
 
 ```bash
-git clone https://github.com/jmcala/lightmd.git
+curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
+# reinicia la sesión o ejecuta: source "$HOME/.cargo/env"
+cargo --version   # debe mostrar >= 1.80
+```
+
+### Windows
+
+1. Instala **rustup** desde <https://rustup.rs> (ejecutable `rustup-init.exe`).
+2. Durante la instalación, acepta el toolchain predeterminado **MSVC**; este requiere
+   también el paquete **«C++ Build Tools»** de Visual Studio (rustup te indica el enlace,
+   o se instala desde el instalador de Visual Studio Community con la carga de trabajo
+   *«C++ de escritorio con CMake»*). Alternativa ligera: el toolchain **GNU**
+   (`rustup default stable-gnu`), que no necesita Visual Studio.
+3. Verifica en *Símbolo del sistema* o PowerShell:
+
+```bat
+cargo --version
+```
+
+En Linux basta con `cargo`; en Windows son `rustup` + el toolchain (MSVC o GNU). En ambos
+casos no se necesita nada más para compilar LightMD.
+
+## Instalación en Linux
+
+### Instalar / Actualizar
+
+El instalador compila el binario optimizado (`cargo build --release`), lo instala en `~/.local/share/lightmd/bin/lightmd`, limpia cualquier `venv` antiguo de Python y registra el lanzador en el menú de aplicaciones:
+
+```bash
+git clone https://github.com/calajose/lightmd.git
 cd lightmd
 bash scripts/install_linux.sh
 ```
-
-Tras la instalación, LightMD aparece en el menú de aplicaciones y los
-archivos `.md` se abren con él al hacer doble clic.
-
-### Actualizar
-
-```bash
-cd lightmd
-git pull
-bash scripts/install_linux.sh
-```
-
-El instalador es idempotente: se puede ejecutar varias veces para
-actualizar la instalación.
 
 ### Desinstalar
 
@@ -59,29 +100,81 @@ actualizar la instalación.
 bash scripts/uninstall_linux.sh
 ```
 
-Elimina el entorno virtual, el lanzador y el icono.
+## Compilación manual
 
-## Instalación para desarrolladores
+El binario se compila **en el sistema operativo de destino** (o por cross-compilación, ver
+abajo): un `.exe` se genera compilando en Windows, y un binario Linux compilando en Linux.
 
-### Desde el código fuente
+### Binario para Linux
 
 ```bash
-git clone https://github.com/jmcala/lightmd.git
+git clone https://github.com/calajose/lightmd.git
 cd lightmd
-pip install .
+
+# Compilación genérica (funciona en cualquier CPU x86-64)
+cargo build --release
+
+# O, recomendado: compilación nativa optimizada para la CPU de esta máquina
+# (usa AVX2/etc. cuando la CPU los soporta — máximo rendimiento)
+RUSTFLAGS="-C target-cpu=native" cargo build --release
+
+# Resultado: target/release/lightmd  (64 bits, Wayland/X11)
 ```
 
-### Instalación en editable
+`scripts/install_linux.sh` realiza esta compilación **nativa** automáticamente antes de
+instalar (`RUSTFLAGS="-C target-cpu=native"`), por lo que el binario instalado siempre
+está optimizado para el equipo donde se ejecuta el instalador.
 
-```bash
-pip install -e .
+### Binario para Windows
+
+En una máquina Windows (o VM) con rustup + MSVC/GNU instalados:
+
+```bat
+git clone https://github.com/calajose/lightmd.git
+cd lightmd
+
+rem Compilar en modo release (genérico, funciona en cualquier CPU)
+cargo build --release
+
+rem Resultado: target\release\lightmd.exe  (64 bits)
 ```
 
-### Con pipx (entorno aislado)
+O directamente con el **instalador de Windows** (compila con `target-cpu=native`
+optimizado para tu CPU, instala en `%LOCALAPPDATA%\lightmd\bin` y crea acceso directo
+en el Menú de inicio):
 
-```bash
-pipx install .
+```powershell
+git clone https://github.com/calajose/lightmd.git
+cd lightmd
+
+powershell -ExecutionPolicy Bypass -File scripts\install_windows.ps1
+
+# Opcional: asociar .md con LightMD para tu usuario
+powershell -ExecutionPolicy Bypass -File scripts\install_windows.ps1 -RegisterMd
 ```
+
+Compilación nativa manual en PowerShell (optimizada para tu CPU):
+
+```powershell
+$env:RUSTFLAGS="-C target-cpu=native"; cargo build --release
+```
+
+En CMD sería: `set RUSTFLAGS=-C target-cpu=native` y después `cargo build --release`.
+
+> **Nota:** las librerías del sistema de Windows que usa `winit`/`eframe` (user32, gdi32,
+> opengl32…) ya vienen con el propio sistema; solo hace falta el toolchain de Rust.
+
+### Cross-compilación (opcional)
+
+Compilar el `.exe` desde Linux es posible con `cross` (Docker) o con el target
+`x86_64-pc-windows-gnu` + `mingw-w64`, pero lo más sencillo y fiable es compilar
+nativamente en cada sistema. En Linux, `bash scripts/install_linux.sh` ya hace
+`cargo build --release` con `target-cpu=native` e instala todo por ti.
+
+> **Nota sobre los binarios de la release:** los que publica GitHub Actions compilan para
+> la arquitectura mínima `x86-64` para que funcionen en **cualquier** CPU. Si quieres el
+> binario más rápido para **tu** equipo, compila en local con
+> `RUSTFLAGS="-C target-cpu=native" cargo build --release` (lo hace el instalador).
 
 ## Uso
 
@@ -89,77 +182,23 @@ pipx install .
 # Abrir el visor
 lightmd
 
-# Abrir un archivo
+# Abrir un archivo Markdown
 lightmd README.md
 
-# O usando el módulo
-python -m lightmd README.md
-
-# Versión
+# Mostrar la versión
 lightmd --version
 
 # Informe de diagnóstico del entorno
 lightmd --diagnose
 
-# Forzar render en texto (sin ninguna ventana embebida)
-lightmd --safe-render README.md
-
-# Recuperar el grid experimental de tablas (mayor carga gráfica)
-lightmd --grid-tables informe.md
-
-# Registrar métricas de render en el log de diagnóstico
+# Registrar métricas de render en ~/.local/state/lightmd/lightmd.log
 lightmd --debug informe.md
 ```
-
-El script original también sigue funcionando:
-
-```bash
-./lightmd_viewer.py README.md
-```
-
-## Congelaciones del sistema
-
-LightMD no dibuja con GPU: usa Tkinter sobre X11 (a través de Xwayland en
-sesiones Wayland). Aun así, los documentos con muchas tablas podían generar
-suficiente tráfico gráfico como para desestabilizar un driver i915 frágil.
-
-Desde 0.4.0 no se crean ventanas X hijas al renderizar, así que la carga
-gráfica es mínima. Si el equipo se congela igualmente:
-
-1. **Comprueba el log de diagnóstico**:
-
-   ```bash
-   tail -n 50 ~/.local/state/lightmd/lightmd.log
-   ```
-
-   - Si aparece «Hilo principal bloqueado …s» con una traza dentro de
-     `render_markdown` o `tag_add`, el problema es de la aplicación:
-     adjunta el log a un issue.
-   - Si no hay ninguna entrada, la aplicación estaba viva esperando en
-     `mainloop` y el cuelgue es del sistema gráfico.
-
-2. **Comprueba los logs del kernel** tras reiniciar:
-
-   ```bash
-   journalctl -b -1 -k | grep -iE "GPU HANG|i915|drm"
-   ```
-
-   Mensajes como `GPU HANG … in Xwayland`, `Failed to reset GuC` o
-   `device wedged, needs recovery` son fallos del driver, no de LightMD.
-   En ese caso conviene reportarlos upstream (freedesktop / kernel) y
-   probar el mismo documento en una sesión X11 y en otro kernel antes de
-   descartar la app.
-
-3. **Aísla el detonante**: abre el mismo documento con `--safe-render`
-   (sin ninguna ventana embebida) y, si hace falta, con `--grid-tables`
-   para comparar. La combinación «texto sí, grid no» apunta al render
-   de tablas; «ambos fallan» apunta al sistema.
 
 ## Ejecutar tests
 
 ```bash
-pip install pytest
-pytest
+cargo test
 ```
 
 ## Licencia

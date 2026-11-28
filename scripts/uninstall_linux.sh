@@ -5,9 +5,9 @@ RED='\033[0;31m'; GREEN='\033[0;32m'; NC='\033[0m'
 info()  { echo -e "${GREEN}[INFO]${NC} $*"; }
 error() { echo -e "${RED}[ERROR]${NC} $*" >&2; }
 
-BASE="${XDG_DATA_HOME:-$HOME/.local/share}/lightmd"
-APP_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/applications"
-ICON_FILE="${XDG_DATA_HOME:-$HOME/.local/share}/icons/hicolor/256x256/apps/lightmd.png"
+BASE="$HOME/.local/share/lightmd"
+APP_DIR="$HOME/.local/share/applications"
+ICON_FILE="$HOME/.local/share/icons/hicolor/256x256/apps/lightmd.png"
 DESKTOP_FILE="$APP_DIR/lightmd.desktop"
 
 info "Desinstalando LightMD..."

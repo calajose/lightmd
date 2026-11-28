@@ -10,6 +10,43 @@ and this project adheres to [Semantic Versioning][semver].
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-11-28
+
+### Changed
+
+- **BREAKING — Cambio total de tecnología: de Python + Tkinter a Rust + `egui`/`eframe`.**
+- **BREAKING — Se elimina la compatibilidad con arquitecturas de 32 bits.** LightMD 0.6.0 solo
+  soporta **64 bits** (`x86_64` y `aarch64`) en Linux (Wayland y X11) y Windows. La última
+  versión en Python compatible con 32 bits queda cerrada y conservada en el tag
+  [`v0.5.0`](https://github.com/calajose/lightmd/releases/tag/v0.5.0).
+
+### Motivos del cambio
+
+- **Colgones esporádicos del sistema:** en Python/Tkinter las tablas y bloques se renderizaban
+  con widgets embebidos en un `Text` de Tk; cada uno creaba una **sub-ventana X11 real** bajo
+  Xwayland. En gráficas Intel (i915) esto provocaba **GPU hangs** (`GPU HANG: in Xwayland`) que
+  dejaban el equipo bloqueado. Al dibujar todo en un único *surface* de `eframe`, la 0.6.0 hace
+  **imposible** esa causa raíz.
+- **Rendimiento:** binario nativo único, arranque casi instantáneo y mucho menor consumo de RAM
+  que un intérprete de Python + Tkinter.
+- **Multiplataforma:** un único código compila en Linux (Wayland/X11) y Windows 64 bits sin
+  dependencias de runtime.
+
+### Added
+
+- Reescritura completa en **Rust** con **`egui` / `eframe`** (soporte nativo 64 bits para Linux Wayland/X11 y Windows): un único binario compilado sin intérprete ni dependencias de runtime.
+- **Tablas gráficas nativas en `egui`** (`render_table_block`): tarjeta con bordes redondeados, cabecera destacada, *zebra striping*, líneas divisorias vectoriales de 1 px a altura completa, tipografía proporcional con ajuste multilínea, alineación por columna (`:---`, `:---:`, `---:`), Markdown inline en celdas y scroll horizontal independiente por tabla.
+- **Bloques de código en tarjeta** con barra superior de lenguaje, botón **«Copiar»** al portapapeles y scroll horizontal propio.
+- Control de **zoom** del documento (`Ctrl++`, `Ctrl+-`, `Ctrl+0`) con indicador en la barra de estado.
+- Icono PNG embebido en tiempo de compilación (`include_bytes!`) tanto para la ventana como para la barra de herramientas.
+- **Instalador para Windows** (`scripts/install_windows.ps1`): compila en release con `target-cpu=native`, instala en `%LOCALAPPDATA%\lightmd\bin\lightmd.exe`, crea acceso directo en el Menú de inicio y, con `-RegisterMd`, asocia la extensión `.md` para el usuario actual (HKCU, sin administrador).
+
+### Changed
+
+- Eliminada por completo la dependencia de Python y Tkinter (la rama Python/Tkinter compatible con 32 bits queda cerrada y conservada en el tag `v0.5.0`).
+- Todo el visor se dibuja en un único *surface* de `eframe` (Wayland nativo o X11/Windows), haciendo físicamente imposible la creación de sub-ventanas X11 anidadas que saturaban Xwayland.
+- `scripts/install_linux.sh` compila ahora el binario `release` con Cargo, lo instala en `~/.local/share/lightmd/bin/lightmd` y limpia automáticamente el antiguo `venv` de Python si existía.
+
 ## [0.5.0] - 2026-11-28
 
 ### Added
