@@ -8,6 +8,17 @@ Instrucciones permanentes para sesiones de OpenCode y colaboradores en `lightmd`
 2. **No modificar archivos ajenos a la tarea** recibida.
 3. **Ejecutar `cargo test` tras cualquier cambio relevante** y verificar que compile sin warnings y todos los tests sigan en verde.
 
+## Cierre de feature («cerrar la feature»)
+
+- Cuando te pida **«cerrar la feature»**, ejecuta estos pasos **en orden** y detente si alguno falla:
+  1. Verificar *working tree* limpio y commitear los pendientes.
+  2. Correr los tests (**parar si fallan**).
+  3. `git checkout main`.
+  4. `git merge --no-ff <rama-de-feature>` con mensaje `Merge feature NNN: <nombre>`.
+  5. Borrar la rama local de la feature.
+  6. Mostrar `git log --oneline --graph -10`.
+- Esta orden del usuario cuenta como la solicitud explícita que exige la regla 1.
+
 ## Constitución vigente (Fase actual: documentar y proteger, NO mejorar)
 
 `.specify/memory/constitution.md` (v1.0.0, ratificada el 2026-11-28) gobierna la fase actual y prevalece sobre cualquier otra práctica:
