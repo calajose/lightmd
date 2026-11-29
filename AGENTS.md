@@ -19,14 +19,15 @@ Instrucciones permanentes para sesiones de OpenCode y colaboradores en `lightmd`
   6. Mostrar `git log --oneline --graph -10`.
 - Esta orden del usuario cuenta como la solicitud explícita que exige la regla 1.
 
-## Constitución vigente (Fase actual: documentar y proteger, NO mejorar)
+## Constitución vigente (Fase actual: mantenimiento de un sistema en producción)
 
-`.specify/memory/constitution.md` (v1.0.0, ratificada el 2026-11-28) gobierna la fase actual y prevalece sobre cualquier otra práctica:
+`.specify/memory/constitution.md` (v2.0.0, ratificada el 2026-11-28, enmendada el 2026-11-29) gobierna la fase actual y prevalece sobre cualquier otra práctica:
 
-- **I. El comportamiento actual es sagrado (INNEGOCIABLE):** ningún cambio de comportamiento observable (flags de CLI, parser Markdown, renderizado gráfico `egui`/`eframe`, temas, búsqueda, zoom, atajos, límites de seguridad, diagnóstico y logs) sin decisión explícita y por escrito del negocio, aunque parezca un bug.
+- **I. El comportamiento observable puede evolucionar:** el comportamiento (flags de CLI, parser Markdown, renderizado gráfico `egui`/`eframe`, temas, búsqueda, zoom, atajos, límites de seguridad, diagnóstico y logs) ya no es sagrado por defecto; se permiten nuevas funcionalidades y cambios, siempre que nazcan en una spec escrita (`/speckit.specify`) y `cargo test` quede en verde. La línea base documentada en las specs `000`–`005` sigue siendo la referencia de regresión.
 - **II. Evidencia obligatoria (INNEGOCIABLE):** toda afirmación sobre el sistema debe respaldarse con fichero y líneas (`src/foo.rs::L10-L25`), dato real de entorno/persistencia o testimonio del negocio (nombre y fecha `YYYY-MM-DD`). Las inferencias no verificadas se etiquetan como `SUPOSICIÓN:` y se convierten en preguntas abiertas.
-- **III. Los hallazgos no se corrigen, se registran (INNEGOCIABLE):** bugs, riesgos y rarezas se anotan en el registro de anomalías (*append-only*) con su clasificación; corregirlos pertenece al módulo siguiente.
-- **IV. Cero dependencias nuevas y cero refactors (INNEGOCIABLE):** prohibido añadir/actualizar crates en `Cargo.toml`/`Cargo.lock` o reorganizar/limpiar código en esta fase.
+- **III. Los hallazgos se registran antes de corregirse:** bugs, riesgos y rarezas se anotan primero en el registro de anomalías (*append-only*) con su clasificación; corregir está permitido en esta fase, pero toda corrección debe tener su entrada y añadir al cerrarla la fecha y la evidencia del cambio, sin reescribir lo ya registrado.
+- **IV. Dependencias nuevas justificadas y aprobadas:** añadir un crate exige justificación en la spec correspondiente (por qué no basta `std`) y aprobación explícita y por escrito del negocio, con preferencia por la biblioteca estándar; `Cargo.toml`/`Cargo.lock` se actualizan en el mismo cambio y `cargo test` sigue en verde. Los refactors están permitidos si preservan el comportamiento verificado por la suite.
+- **V. Ningún cambio retroactivo sobre datos persistentes (INNEGOCIABLE):** si existen datos persistidos (base de datos, ficheros de estado, preferencias), nunca se modifican, transforman ni borran, pase lo que pase con la lógica; ante un conflicto prevalecen los datos y la lógica se adapta a ellos.
 
 ## Régimen de especificaciones privadas
 
