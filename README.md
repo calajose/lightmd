@@ -201,6 +201,9 @@ lightmd --debug informe.md
 cargo test
 ```
 
-## Licencia
+## Licencia y documentación privada
 
-MIT
+- El código fuente se distribuye bajo la [Licencia MIT](./LICENSE).
+- La licencia se aplica exclusivamente al código fuente y a los materiales incluidos expresamente en la distribución pública del proyecto.
+- Las especificaciones internas del proyecto y la documentación privada de desarrollo no se incluyen en la distribución pública y no están cubiertas por esta licencia.
+

@@ -1,61 +1,60 @@
 # AGENTS.md — LightMD Viewer
 
-Instrucciones permanentes para agentes que trabajen en este repositorio.
+Instrucciones permanentes para sesiones de OpenCode y colaboradores en `lightmd`.
 
----
+## ⚠️ Reglas críticas
 
-## Objetivo del proyecto
+1. **Nunca hacer commit ni push sin solicitud explícita del usuario.**
+2. **No modificar archivos ajenos a la tarea** recibida.
+3. **Ejecutar `cargo test` tras cualquier cambio relevante** y verificar que compile sin warnings y todos los tests sigan en verde.
 
-LightMD Viewer es un visor Markdown ultraligero y multiplataforma construido
-en **Rust** con **`egui` / `eframe`** (64 bits, Linux Wayland/X11 y Windows).
-La rama clásica en Python + Tkinter compatible con 32 bits se conserva en el
-tag `v0.5.0`.
+## Constitución vigente (Fase actual: documentar y proteger, NO mejorar)
 
-## Filosofía
+`.specify/memory/constitution.md` (v1.0.0, ratificada el 2026-11-28) gobierna la fase actual y prevalece sobre cualquier otra práctica:
 
-- **Ligereza y velocidad ante todo.** Arranque casi instantáneo, binario único
-  y bajo consumo de RAM.
-- **Sin Electron ni navegadores embebidos.** Todo se dibuja en un único
-  *surface* nativo de `eframe` (0 sub-ventanas X11 por tabla o bloque).
-- **Código claro, modular y testeable.** El parser Markdown y el módulo de
-  diagnóstico no dependen de una ventana activa para ejecutarse en tests.
+- **I. El comportamiento actual es sagrado (INNEGOCIABLE):** ningún cambio de comportamiento observable (flags de CLI, parser Markdown, renderizado gráfico `egui`/`eframe`, temas, búsqueda, zoom, atajos, límites de seguridad, diagnóstico y logs) sin decisión explícita y por escrito del negocio, aunque parezca un bug.
+- **II. Evidencia obligatoria (INNEGOCIABLE):** toda afirmación sobre el sistema debe respaldarse con fichero y líneas (`src/foo.rs::L10-L25`), dato real de entorno/persistencia o testimonio del negocio (nombre y fecha `YYYY-MM-DD`). Las inferencias no verificadas se etiquetan como `SUPOSICIÓN:` y se convierten en preguntas abiertas.
+- **III. Los hallazgos no se corrigen, se registran (INNEGOCIABLE):** bugs, riesgos y rarezas se anotan en el registro de anomalías (*append-only*) con su clasificación; corregirlos pertenece al módulo siguiente.
+- **IV. Cero dependencias nuevas y cero refactors (INNEGOCIABLE):** prohibido añadir/actualizar crates en `Cargo.toml`/`Cargo.lock` o reorganizar/limpiar código en esta fase.
 
-## Estructura del proyecto
+## Régimen de especificaciones privadas
 
-```
-lightmd/
-├── src/
-│   ├── main.rs             # entry point de consola y arranque eframe
-│   ├── lib.rs              # reexporta módulos y VERSION
-│   ├── parser.rs           # parseo Markdown puro y unit tests
-│   ├── viewer.rs           # GUI egui/eframe, tablas nativas, búsqueda y atajos
-│   ├── theme.rs            # detección de tema del sistema y paletas claro/oscuro
-│   └── diagnostics.rs      # log best-effort e informe de diagnóstico
-├── resources/
-│   ├── lightmd.desktop     # lanzador Freedesktop
-│   └── lightmd.png         # icono embebido en el binario
-├── scripts/
-│   ├── install_linux.sh      # compilador e instalador de usuario en Linux
-│   ├── install_windows.ps1   # compilador e instalador de usuario en Windows
-│   └── uninstall_linux.sh    # desinstalador
-├── Cargo.toml
-├── AGENTS.md
-├── README.md
-├── LICENSE                 # MIT
-├── CHANGELOG.md            # cambios por versión (Keep a Changelog + SemVer)
-└── .gitignore
+- Las especificaciones (`specs/`) y la constitución (`.specify/memory/constitution.md`) viven en un repositorio privado independiente, **nunca** en este repositorio público.
+- El repositorio privado está clonado en `specs-privado/`; en la raíz, `specs` y `.specify` son symlinks locales hacia `specs-privado/specs` y `specs-privado/.specify`. Las tres rutas (y `.opencode/`) están en `.gitignore` y en `exclude` de `Cargo.toml`.
+- Para versionar o sincronizar especificaciones: operar con Git dentro de `specs-privado/`.
+- **Restricción dura:** nunca escribir el nombre ni la URL del repositorio privado en ficheros públicos (`AGENTS.md`, `README.md`, `.gitignore`, etc.) ni en mensajes de commit, y nunca añadir `specs-privado/` como submódulo (`.gitmodules` no debe existir).
+- **Quirk de Spec Kit CLI (`specify >= 1.4.5`):** comandos como `specify extension add` rechazan que `.specify` sea un symlink (`SymlinkDeniedError`). Si se necesita ejecutar el CLI de `specify`, mover temporalmente `specs-privado/.specify` a `./.specify`, ejecutar el comando y restaurar el directorio dentro de `specs-privado/.specify` junto con su symlink.
+
+## Verificación y comandos
+
+```bash
+cargo test                                         # Suite completa (12 unit tests en lib + 3 en bin, ~0.2s, headless)
+cargo test --lib parser::tests::test_hr_detection  # Ejecutar un único test de librería
+cargo test --bin lightmd tests::test_cli_version_flag # Ejecutar un único test del binario
+cargo run -- --diagnose                            # Informe de entorno (OS, sesión, DISPLAY/WAYLAND, ruta de log)
+cargo run -- --debug README.md                     # Arrancar GUI registrando métricas en lightmd.log
+RUSTFLAGS="-C target-cpu=native" cargo build --release # Build nativo optimizado (usado por scripts/install_linux.sh)
 ```
 
-## Reglas de trabajo para agentes
+- **Tests 100 % headless:** ninguna prueba abre ventana de `eframe`/Wayland/X11. Los tests cubren `parser.rs`, `theme.rs`, `diagnostics.rs`, el parseo CLI de `main.rs` y la decodificación del icono PNG embebido (`include_bytes!("../resources/lightmd.png")`) + constantes de `viewer.rs`.
+- **CI (`.github/workflows/release.yml`):** se dispara en tags `v*` o `workflow_dispatch`; ejecuta `cargo test --locked` en `ubuntu-latest` y `cargo build --release --locked` en `ubuntu-latest` y `windows-latest`.
 
-1. **No hacer commits ni push automáticamente.** Solo cuando el usuario
-   lo solicite explícitamente.
-2. **No modificar archivos ajenos a la tarea.** Limitarse estrictamente
-   a los archivos necesarios para completar la instrucción recibida.
-3. **Ejecutar `cargo test` después de cada cambio relevante.** Verificar que
-   todo compile sin warnings y siga en verde antes de dar una tarea por
-   terminada.
+## Arquitectura y particularidades del código
 
----
+Visor Markdown nativo de 64 bits en Rust (`egui`/`eframe` 0.31 con `glow`, `wayland` y `x11`). La versión clásica de 32 bits en Python + Tkinter vive únicamente en el tag `v0.5.0`.
 
-Última actualización: 2026-11-28
+- `src/lib.rs`: expone `diagnostics`, `parser`, `theme`, `viewer` y `VERSION`.
+- `src/main.rs`: parseo manual de argumentos (`parse_cli_args`) sin `clap`.
+  - **Flags heredados silenciosos:** `--safe-render` y `--grid-tables` (de v0.4/v0.5) se aceptan y se ignoran (`no-op`) para no romper lanzadores antiguos; cualquier otro flag desconocido devuelve `ExitCode::from(2)`.
+  - Sólo toma el **primer** argumento posicional como ruta de archivo; los siguientes se ignoran.
+- `src/parser.rs`: parser Markdown propio, línea a línea, sin crates de Markdown externos y sin dependencias de GUI.
+  - Convierte tabuladores `\t` en 4 espacios antes de parsear.
+  - No soporta formato inline anidado (p. ej. negrita dentro de cursiva) ni bloques `Quote` multilínea agrupados (cada línea `>` emite su propio `Block::Quote`).
+  - `Block::searchable_text()` define el texto plano exacto sobre el que busca `Ctrl+F` (incluye el nombre del lenguaje en `CodeBlock` y une celdas de tabla con `" | "`).
+- `src/viewer.rs`: estado y renderizado en un único surface de `eframe` (0 sub-ventanas X11).
+  - **Límites hardcodeados:** `MAX_FILE_BYTES = 8_000_000` (archivos > 8 MB piden confirmación modal antes de leerse), `MAX_TABLE_ROWS = 500` (filas adicionales se truncan mostrando `… y N filas más`), `MAX_SEARCH_MATCHES = 2000`, `MIN_COL_PX = 68.0`, `MAX_COL_PX = 420.0`, zoom `[0.7, 2.0]`.
+  - **Fallback de codificación:** si un archivo no es UTF-8 válido, `open_path` hace fallback byte a `char` (Latin-1/ISO-8859-1) en lugar de fallar.
+  - **Imágenes Markdown (`![alt](target)`):** no se renderizan como texturas inline en el documento; se muestran como enlaces clicables `🖼 [alt]` (o `[img]`) que se abren con `open::that`.
+  - **Enlaces relativos:** si terminan en `.md`, `.markdown`, `.mdown`, `.mkd` o `.txt` y existen respecto al directorio del archivo actual, se abren dentro del propio visor; el resto se delega al sistema vía `open::that`.
+- `src/theme.rs`: autodetección de modo oscuro sin crates externos (`reg query` en Windows, `defaults read` en macOS, y en Linux `GTK_THEME` → `gsettings` GNOME → `~/.config/kdeglobals` KDE).
+- `src/diagnostics.rs`: log *best-effort* en `$XDG_STATE_HOME/lightmd/lightmd.log` (o `~/.local/state/lightmd/lightmd.log`); se trunca automáticamente a vacío cuando supera `MAX_LOG_BYTES = 1_000_000` (1 MB).

@@ -9,6 +9,8 @@ readme = "README.md"
 repository = "https://github.com/calajose/lightmd"
 keywords = ["markdown", "viewer", "egui", "gui"]
 categories = ["gui", "command-line-utilities"]
+exclude = ["specs", "specs/**", ".specify", ".specify/**", "specs-privado", "specs-privado/**", ".opencode", ".opencode/**"]
+
 
 [lib]
 name = "lightmd"
