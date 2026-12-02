@@ -2,6 +2,9 @@
 
 Visor Markdown ultraligero y nativo construido en **Rust** con **`egui` / `eframe`**.
 
+**Versión actual: [`v0.6.1`](https://github.com/calajose/lightmd/releases/tag/v0.6.1)**
+— ver el [CHANGELOG](./CHANGELOG.md) para el detalle de cada entrega.
+
 El **mismo código fuente** compila para Linux (Wayland y X11) y para Windows, ambos en
 **64 bits**. Cada sistema produce su propio binario (no existe un ejecutable universal):
 `lightmd` (Linux) y `lightmd.exe` (Windows) se generan por separado con `cargo build`.
@@ -86,7 +89,7 @@ casos no se necesita nada más para compilar LightMD.
 
 ### Instalar / Actualizar
 
-El instalador compila el binario optimizado (`cargo build --release`), lo instala en `~/.local/share/lightmd/bin/lightmd`, limpia cualquier `venv` antiguo de Python y registra el lanzador en el menú de aplicaciones:
+El instalador compila el binario optimizado (`cargo build --release`), lo instala en `~/.local/share/lightmd/bin/lightmd`, limpia cualquier `venv` antiguo de Python, crea un **symlink en `~/.local/bin/lightmd`** para que el comando `lightmd` funcione desde cualquier terminal y registra el lanzador en el menú de aplicaciones:
 
 ```bash
 git clone https://github.com/calajose/lightmd.git

@@ -10,6 +10,9 @@ use std::process::ExitCode;
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct CliOptions {
     pub file: Option<PathBuf>,
+    /// A-18 / FR-018: rutas posicionales adicionales, ignoradas para abrir pero
+    /// avisadas en `stderr`.
+    pub extra_files: Vec<String>,
     pub show_version: bool,
     pub show_diagnose: bool,
     pub show_help: bool,
@@ -32,6 +35,9 @@ pub fn parse_cli_args(args: &[String]) -> Result<CliOptions, String> {
             path => {
                 if opts.file.is_none() {
                     opts.file = Some(PathBuf::from(path));
+                } else {
+                    // A-18 / FR-018: no se descartan en silencio.
+                    opts.extra_files.push(path.to_string());
                 }
             }
         }
@@ -83,6 +89,15 @@ fn main() -> ExitCode {
         return ExitCode::SUCCESS;
     }
 
+    // A-18 / FR-018: aviso (sin cambiar el código de salida) cuando se
+    // recibieron rutas posicionales además de la primera.
+    if !opts.extra_files.is_empty() {
+        eprintln!(
+            "lightmd: solo se admite un archivo a la vez; se ignoran: {}",
+            opts.extra_files.join(" ")
+        );
+    }
+
     let mut viewport = egui::ViewportBuilder::default()
         .with_title(APP_NAME)
         .with_app_id("Lightmd")
@@ -131,6 +146,21 @@ mod tests {
             parse_cli_args(&["--debug".to_string(), "README.md".to_string()]).unwrap();
         assert!(opts.debug);
         assert_eq!(opts.file, Some(PathBuf::from("README.md")));
+        assert!(opts.extra_files.is_empty());
+    }
+
+    #[test]
+    fn test_cli_extra_positional_files_are_collected() {
+        // A-18 / FR-018: la primera ruta abre; el resto se conserva para el
+        // aviso en `stderr` en lugar de descartarse en silencio.
+        let opts = parse_cli_args(&[
+            "a.md".to_string(),
+            "b.md".to_string(),
+            "c.md".to_string(),
+        ])
+        .unwrap();
+        assert_eq!(opts.file, Some(PathBuf::from("a.md")));
+        assert_eq!(opts.extra_files, vec!["b.md".to_string(), "c.md".to_string()]);
     }
 
     #[test]

@@ -40,7 +40,7 @@ Instrucciones permanentes para sesiones de OpenCode y colaboradores en `lightmd`
 ## Verificación y comandos
 
 ```bash
-cargo test                                         # Suite completa (12 unit tests en lib + 3 en bin, ~0.2s, headless)
+cargo test                                         # Suite completa (39 unit tests en lib + 4 en bin, ~0.2s, headless)
 cargo test --lib parser::tests::test_hr_detection  # Ejecutar un único test de librería
 cargo test --bin lightmd tests::test_cli_version_flag # Ejecutar un único test del binario
 cargo run -- --diagnose                            # Informe de entorno (OS, sesión, DISPLAY/WAYLAND, ruta de log)
@@ -48,7 +48,7 @@ cargo run -- --debug README.md                     # Arrancar GUI registrando m�
 RUSTFLAGS="-C target-cpu=native" cargo build --release # Build nativo optimizado (usado por scripts/install_linux.sh)
 ```
 
-- **Tests 100 % headless:** ninguna prueba abre ventana de `eframe`/Wayland/X11. Los tests cubren `parser.rs`, `theme.rs`, `diagnostics.rs`, el parseo CLI de `main.rs` y la decodificación del icono PNG embebido (`include_bytes!("../resources/lightmd.png")`) + constantes de `viewer.rs`.
+- **Tests 100 % headless:** ninguna prueba abre ventana de `eframe`/Wayland/X11. Los tests cubren `parser.rs`, `theme.rs`, `diagnostics.rs`, el parseo CLI de `main.rs`, la lógica de `viewer.rs` (codificación A-04, anclas A-03, resaltado A-01/A-05/A-06 y fuente bold A-14) y la decodificación del icono PNG embebido (`include_bytes!("../resources/lightmd.png")`) + constantes de `viewer.rs`.
 - **CI (`.github/workflows/release.yml`):** se dispara en tags `v*` o `workflow_dispatch`; ejecuta `cargo test --locked` en `ubuntu-latest` y `cargo build --release --locked` en `ubuntu-latest` y `windows-latest`.
 
 ## Arquitectura y particularidades del código
@@ -58,15 +58,16 @@ Visor Markdown nativo de 64 bits en Rust (`egui`/`eframe` 0.31 con `glow`, `wayl
 - `src/lib.rs`: expone `diagnostics`, `parser`, `theme`, `viewer` y `VERSION`.
 - `src/main.rs`: parseo manual de argumentos (`parse_cli_args`) sin `clap`.
   - **Flags heredados silenciosos:** `--safe-render` y `--grid-tables` (de v0.4/v0.5) se aceptan y se ignoran (`no-op`) para no romper lanzadores antiguos; cualquier otro flag desconocido devuelve `ExitCode::from(2)`.
-  - Sólo toma el **primer** argumento posicional como ruta de archivo; los siguientes se ignoran.
+  - Sólo toma el **primer** argumento posicional como ruta de archivo; los siguientes se ignoran **avisando en `stderr`** (A-18), sin alterar el código de salida.
 - `src/parser.rs`: parser Markdown propio, línea a línea, sin crates de Markdown externos y sin dependencias de GUI.
-  - Convierte tabuladores `\t` en 4 espacios antes de parsear.
-  - No soporta formato inline anidado (p. ej. negrita dentro de cursiva) ni bloques `Quote` multilínea agrupados (cada línea `>` emite su propio `Block::Quote`).
-  - `Block::searchable_text()` define el texto plano exacto sobre el que busca `Ctrl+F` (incluye el nombre del lenguaje en `CodeBlock` y une celdas de tabla con `" | "`).
+  - **No normaliza tabuladores**: el `\t` se conserva literal en los bloques de código y cuenta como **1 nivel** (2 columnas) en listas y tareas (A-11).
+  - No soporta formato inline anidado (p. ej. negrita dentro de cursiva). Las líneas `>` consecutivas **sí** se agrupan en un único `Block::Quote` (con `InlineNode::Text("\n")` entre líneas) y `>>` se anida (A-27).
+  - `_`/`__` sólo abren énfasis en frontera no alfanumérica: `mi_variable_larga` es texto literal (A-12). El cierre de fence exige la línea exacta ` ``` `.
+  - `Block::searchable_text()` define el texto plano exacto sobre el que busca `Ctrl+F`: **sin** el nombre del lenguaje del fence, sólo las filas visibles de tabla (`take(MAX_TABLE_ROWS)`) y uniendo celdas con `"\n"` (A-08).
 - `src/viewer.rs`: estado y renderizado en un único surface de `eframe` (0 sub-ventanas X11).
   - **Límites hardcodeados:** `MAX_FILE_BYTES = 8_000_000` (archivos > 8 MB piden confirmación modal antes de leerse), `MAX_TABLE_ROWS = 500` (filas adicionales se truncan mostrando `… y N filas más`), `MAX_SEARCH_MATCHES = 2000`, `MIN_COL_PX = 68.0`, `MAX_COL_PX = 420.0`, zoom `[0.7, 2.0]`.
-  - **Fallback de codificación:** si un archivo no es UTF-8 válido, `open_path` hace fallback byte a `char` (Latin-1/ISO-8859-1) en lugar de fallar.
-  - **Imágenes Markdown (`![alt](target)`):** no se renderizan como texturas inline en el documento; se muestran como enlaces clicables `🖼 [alt]` (o `[img]`) que se abren con `open::that`.
-  - **Enlaces relativos:** si terminan en `.md`, `.markdown`, `.mdown`, `.mkd` o `.txt` y existen respecto al directorio del archivo actual, se abren dentro del propio visor; el resto se delega al sistema vía `open::that`.
+  - **Codificación:** `decode_file_bytes` detecta BOM UTF-16LE/BE → UTF-8 válido → heurística Latin-1 / `from_utf8_lossy`, en lugar del fallback Latin-1 ciego (A-04).
+  - **Imágenes Markdown (`![alt](target)`):** no se renderizan como texturas inline en el documento; se muestran como enlaces clicables `🖼 [alt]` (o `[img]` con `alt` vacío) que se abren con `open::that` y **sí participan** en el resaltado de búsqueda (A-05, A-07).
+  - **Enlaces relativos:** si terminan en `.md`, `.markdown`, `.mdown`, `.mkd` o `.txt` y existen respecto al directorio del archivo actual, se abren dentro del propio visor; el resto se delega al sistema vía `open::that`. Un fragmento `#ancla` resuelve contra los slugs GFM de los encabezados y desplaza el scroll; sin coincidencia no hay modal (A-03).
 - `src/theme.rs`: autodetección de modo oscuro sin crates externos (`reg query` en Windows, `defaults read` en macOS, y en Linux `GTK_THEME` → `gsettings` GNOME → `~/.config/kdeglobals` KDE).
 - `src/diagnostics.rs`: log *best-effort* en `$XDG_STATE_HOME/lightmd/lightmd.log` (o `~/.local/state/lightmd/lightmd.log`); se trunca automáticamente a vacío cuando supera `MAX_LOG_BYTES = 1_000_000` (1 MB).

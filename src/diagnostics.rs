@@ -82,8 +82,10 @@ mod tests {
 
     #[test]
     fn test_system_report_contains_expected_fields() {
-        let report = system_report("0.6.0");
-        assert!(report.contains("lightmd 0.6.0"));
+        // Usa `VERSION` (leída de `Cargo.toml`) para que el test no quede
+        // desactualizado en cada subida de versión.
+        let report = system_report(crate::VERSION);
+        assert!(report.contains(&format!("lightmd {}", crate::VERSION)));
         assert!(report.contains("Motor Rust"));
         assert!(report.contains("Plataforma"));
         assert!(report.contains("Log "));

@@ -1,11 +1,12 @@
 [Desktop Entry]
 Name=LightMD Viewer
-Comment=Visor Markdown ligero
+Comment=Visor Markdown ultraligero en Rust
 Exec=lightmd %f
 Icon=lightmd
 Terminal=false
 Type=Application
 MimeType=text/markdown;
 StartupWMClass=Lightmd
-Categories=Utility;TextEditor;
-Keywords=markdown;md;text;editor;
+StartupNotify=true
+Categories=Office;Utility;Viewer;
+Keywords=markdown;md;text;viewer;

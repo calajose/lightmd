@@ -1,5 +1,10 @@
 //! Parser Markdown puro y sin dependencias gráficas para LightMD.
 
+/// Máximo de filas de tabla realmente dibujadas (`A-08`): el buscador sólo
+/// indexa las filas que el renderizador muestra. Declarado aquí porque
+/// `searchable_text` necesita el mismo tope que `viewer::render_table_block`.
+pub const MAX_TABLE_ROWS: usize = 500;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum InlineNode {
     Text(String),
@@ -20,11 +25,12 @@ impl InlineNode {
             | InlineNode::Strikethrough(s)
             | InlineNode::Code(s) => s.clone(),
             InlineNode::Link { label, .. } => label.clone(),
+            // A-07 / D-03: debe devolver exactamente lo que el renderizador dibuja.
             InlineNode::Image { alt, .. } => {
                 if alt.is_empty() {
-                    "[img]".to_string()
+                    "🖼 [img]".to_string()
                 } else {
-                    format!("[{alt}]")
+                    format!("🖼 [{alt}]")
                 }
             }
         }
@@ -53,6 +59,8 @@ pub enum Block {
     Task {
         checked: bool,
         inline: Vec<InlineNode>,
+        /// A-09 / FR-009: nivel de sangría derivado de la indentación.
+        level: usize,
     },
     Unordered {
         level: usize,
@@ -86,22 +94,24 @@ impl Block {
             | Block::Task { inline, .. }
             | Block::Unordered { inline, .. }
             | Block::Ordered { inline, .. } => inline_visible_text(inline),
-            Block::CodeBlock { language, lines } => {
-                if language.is_empty() {
-                    lines.join("\n")
-                } else {
-                    format!("{language}\n{}", lines.join("\n"))
-                }
+            Block::CodeBlock { lines, .. } => {
+                // A-08: el identificador del lenguaje vive en la cabecera del
+                // bloque y no se dibuja como parte del código, así que no se
+                // indexa.
+                lines.join("\n")
             }
             Block::Table { headers, rows, .. } => {
-                let mut parts = Vec::with_capacity(1 + rows.len());
+                // A-08: celda a celda y sólo sobre las filas visibles; el
+                // separador "\n" no puede aparecer en una consulta de una sola
+                // línea, así que no genera falsos positivos como hacía " | ".
+                let mut parts: Vec<String> = Vec::with_capacity(1 + rows.len());
                 let header_str: Vec<String> =
                     headers.iter().map(|c| inline_visible_text(c)).collect();
-                parts.push(header_str.join(" | "));
-                for row in rows {
+                parts.push(header_str.join("\n"));
+                for row in rows.iter().take(MAX_TABLE_ROWS) {
                     let row_str: Vec<String> =
                         row.iter().map(|c| inline_visible_text(c)).collect();
-                    parts.push(row_str.join(" | "));
+                    parts.push(row_str.join("\n"));
                 }
                 parts.join("\n")
             }
@@ -116,6 +126,87 @@ pub fn inline_visible_text(nodes: &[InlineNode]) -> String {
         out.push_str(&node.visible_text());
     }
     out
+}
+
+/// A-12 / FR-012: `_`/`__` sólo puede **abrir** énfasis si el carácter que lo
+/// precede es blanco, inexistente o de puntuación, y el que sigue no es blanco.
+/// Es la regla *intraword* de CommonMark: `foo_bar_baz` es texto literal,
+/// mientras que `_foo_bar_baz` sí abre cursiva.
+fn underscore_can_open(text: &str, at: usize, delim: &str) -> bool {
+    // Un `_` que continúa un run `__` ya evaluado no reabre nada por su cuenta.
+    if text[..at].ends_with('_') {
+        return false;
+    }
+    let next = text[at + delim.len()..].chars().next();
+    next.is_some_and(|c| !c.is_whitespace())
+        && text[..at]
+            .chars()
+            .next_back()
+            .map_or(true, |c| c.is_whitespace() || c.is_ascii_punctuation())
+}
+
+/// A-12 / FR-012: el **cierre** de un delimitador `_` debe ir precedido de un
+/// carácter no blanco y seguido de blanco, fin de línea o puntuación.
+fn underscore_can_close(text: &str, close_end: usize, delim: &str) -> bool {
+    text[..close_end - delim.len()]
+        .chars()
+        .next_back()
+        .is_some_and(|c| !c.is_whitespace())
+        && text[close_end..]
+            .chars()
+            .next()
+            .map_or(true, |c| c.is_whitespace() || c.is_ascii_punctuation())
+}
+
+/// Busca el cierre válido de un delimitador de guion bajo en `text`.
+///
+/// Devuelve `(contenido, índice tras el cierre)` o `None` cuando el delimitador
+/// no abre énfasis o no tiene cierre conforme a las fronteras de CommonMark
+/// (A-12 / FR-012). Recorre candidatos en lugar de tomar el primer `_`, porque
+/// `_hola_mundo_` sólo cierra en el último.
+fn find_underscore_delim<'a>(text: &'a str, open_at: usize, delim: &str) -> Option<(&'a str, usize)> {
+    if !underscore_can_open(text, open_at, delim) {
+        return None;
+    }
+    let mut pos = open_at + delim.len();
+    while pos < text.len() {
+        if text[pos..].starts_with(delim) && underscore_can_close(text, pos + delim.len(), delim) {
+            let content = &text[open_at + delim.len()..pos];
+            if !content.is_empty() {
+                return Some((content, pos + delim.len()));
+            }
+        }
+        let ch = text[pos..].chars().next()?;
+        pos += ch.len_utf8();
+    }
+    None
+}
+
+/// Indentación inicial de una línea: devuelve el desplazamiento **en bytes**
+/// (seguro para rebanar la línea) y el número de **columnas** visibles.
+///
+/// A-02 / FR-002: el recorrido corta en cualquier carácter que no sea espacio
+/// o tabulador, así que un espacio Unicode multibyte como `U+00A0` ya no puede
+/// usarse como índice de bytes. A-11 / FR-011: cada espacio vale 1 columna y
+/// cada tabulador 2, de modo que 1 `\t` equivale a 1 nivel de sangría
+/// (`level = columnas / 2`).
+fn indent_columns(line: &str) -> (usize, usize) {
+    let mut byte_off = 0usize;
+    let mut columns = 0usize;
+    for ch in line.chars() {
+        match ch {
+            ' ' => {
+                byte_off += 1;
+                columns += 1;
+            }
+            '\t' => {
+                byte_off += ch.len_utf8();
+                columns += 2;
+            }
+            _ => break,
+        }
+    }
+    (byte_off, columns)
 }
 
 /// Parsea tokens inline de Markdown: `` `code` ``, `~~strike~~`, `**bold**`, `__bold__`,
@@ -165,33 +256,47 @@ pub fn parse_inline(text: &str) -> Vec<InlineNode> {
 
         // 3. Bold: **...** or __...__
         if rest.starts_with("**") || rest.starts_with("__") {
-            let delim = &rest[..2];
-            if let Some(end) = rest[2..].find(delim) {
-                if end > 0 && !rest[2..2 + end].contains(&delim[..1]) {
-                    flush_literal(&mut literal, &mut nodes);
-                    nodes.push(InlineNode::Bold(rest[2..2 + end].to_string()));
-                    i += 4 + end;
-                    continue;
+            if rest.starts_with("**") {
+                if let Some(end) = rest[2..].find("**") {
+                    if end > 0 && !rest[2..2 + end].contains('*') {
+                        flush_literal(&mut literal, &mut nodes);
+                        nodes.push(InlineNode::Bold(rest[2..2 + end].to_string()));
+                        i += 4 + end;
+                        continue;
+                    }
                 }
+            } else if let Some((content, next_i)) = find_underscore_delim(text, i, "__") {
+                // A-12 / FR-012: `__` sólo abre negrita en frontera no alfanumérica.
+                flush_literal(&mut literal, &mut nodes);
+                nodes.push(InlineNode::Bold(content.to_string()));
+                i = next_i;
+                continue;
             }
         }
 
         // 4. Italic: *...* or _..._
         if rest.starts_with('*') || rest.starts_with('_') {
-            let delim = rest.chars().next().unwrap();
-            if let Some(end) = rest[1..].find(delim) {
-                if end > 0 {
-                    flush_literal(&mut literal, &mut nodes);
-                    nodes.push(InlineNode::Italic(rest[1..1 + end].to_string()));
-                    i += 2 + end;
-                    continue;
+            if rest.starts_with('*') {
+                if let Some(end) = rest[1..].find('*') {
+                    if end > 0 {
+                        flush_literal(&mut literal, &mut nodes);
+                        nodes.push(InlineNode::Italic(rest[1..1 + end].to_string()));
+                        i += 2 + end;
+                        continue;
+                    }
                 }
+            } else if let Some((content, next_i)) = find_underscore_delim(text, i, "_") {
+                // A-12 / FR-012: `_` no abre cursiva dentro de una palabra.
+                flush_literal(&mut literal, &mut nodes);
+                nodes.push(InlineNode::Italic(content.to_string()));
+                i = next_i;
+                continue;
             }
         }
 
-        // 5. Image: ![alt](target)
+        // 5. Image: ![alt](target) — el alt puede quedar vacío: ![](url) (A-07)
         if rest.starts_with("![") {
-            if let Some((alt, target, consumed)) = parse_bracket_paren(&rest[1..]) {
+            if let Some((alt, target, consumed)) = parse_bracket_paren(&rest[1..], true) {
                 flush_literal(&mut literal, &mut nodes);
                 nodes.push(InlineNode::Image { alt, target });
                 i += 1 + consumed;
@@ -201,7 +306,7 @@ pub fn parse_inline(text: &str) -> Vec<InlineNode> {
 
         // 6. Link: [label](target)
         if rest.starts_with('[') {
-            if let Some((label, target, consumed)) = parse_bracket_paren(rest) {
+            if let Some((label, target, consumed)) = parse_bracket_paren(rest, false) {
                 flush_literal(&mut literal, &mut nodes);
                 nodes.push(InlineNode::Link { label, target });
                 i += consumed;
@@ -218,12 +323,14 @@ pub fn parse_inline(text: &str) -> Vec<InlineNode> {
     nodes
 }
 
-fn parse_bracket_paren(s: &str) -> Option<(String, String, usize)> {
+fn parse_bracket_paren(s: &str, allow_empty_label: bool) -> Option<(String, String, usize)> {
     if !s.starts_with('[') {
         return None;
     }
     let close_bracket = s[1..].find(']')? + 1;
-    if close_bracket <= 1 {
+    // `allow_empty_label` sólo lo piden las imágenes: `![](url)` es GFM válido
+    // (A-07); los enlaces vacíos `[](url)` siguen rechazándose como antes.
+    if close_bracket == 1 && !allow_empty_label {
         return None;
     }
     let label = &s[1..close_bracket];
@@ -284,19 +391,38 @@ fn parse_heading(line: &str) -> Option<Block> {
     None
 }
 
-fn parse_quote(line: &str) -> Option<Block> {
-    let trimmed = line.trim_start();
-    if let Some(after) = trimmed.strip_prefix('>') {
-        let content = after.strip_prefix(' ').unwrap_or(after);
-        return Some(Block::Quote {
-            inline: parse_inline(content),
-        });
+/// Slug de ancla estilo GFM para un encabezado (A-03 / FR-003): minúsculas,
+/// espacios → `-` y puntuación eliminada, conservando `-` y `_`.
+///
+/// `# Instalación rápida!` → `instalación-rápida`.
+pub fn slugify(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for ch in text.chars() {
+        if ch.is_whitespace() {
+            out.push('-');
+        } else if ch.is_alphanumeric() || ch == '-' || ch == '_' {
+            for lowered in ch.to_lowercase() {
+                out.push(lowered);
+            }
+        }
     }
-    None
+    out
+}
+
+/// Contenido de una línea de cita (A-27 / FR-021): elimina todos los `>`
+/// iniciales —incluidos los de anidamiento `>>`— y un único espacio opcional.
+fn parse_quote(line: &str) -> Option<String> {
+    let trimmed = line.trim_start();
+    if !trimmed.starts_with('>') {
+        return None;
+    }
+    let content = trimmed.trim_start_matches('>');
+    Some(content.strip_prefix(' ').unwrap_or(content).to_string())
 }
 
 fn parse_task(line: &str) -> Option<Block> {
-    let trimmed = line.trim_start();
+    let (indent, columns) = indent_columns(line);
+    let trimmed = &line[indent..];
     let after_bullet = trimmed
         .strip_prefix("- ")
         .or_else(|| trimmed.strip_prefix("+ "))
@@ -311,6 +437,8 @@ fn parse_task(line: &str) -> Option<Block> {
                 return Some(Block::Task {
                     checked: mark.eq_ignore_ascii_case(&'x'),
                     inline: parse_inline(rest.trim_start()),
+                    // A-09 / FR-009: las subtareas conservan su nivel de sangría.
+                    level: columns / 2,
                 });
             }
         }
@@ -319,12 +447,12 @@ fn parse_task(line: &str) -> Option<Block> {
 }
 
 fn parse_unordered(line: &str) -> Option<Block> {
-    let indent = line.chars().take_while(|c| c.is_whitespace()).count();
+    let (indent, columns) = indent_columns(line);
     let trimmed = &line[indent..];
     for prefix in ["- ", "+ ", "* "] {
         if let Some(rest) = trimmed.strip_prefix(prefix) {
             return Some(Block::Unordered {
-                level: indent / 2,
+                level: columns / 2,
                 inline: parse_inline(rest.trim_start()),
             });
         }
@@ -333,7 +461,7 @@ fn parse_unordered(line: &str) -> Option<Block> {
 }
 
 fn parse_ordered(line: &str) -> Option<Block> {
-    let indent = line.chars().take_while(|c| c.is_whitespace()).count();
+    let (indent, columns) = indent_columns(line);
     let trimmed = &line[indent..];
     let digit_len = trimmed.chars().take_while(|c| c.is_ascii_digit()).count();
     if digit_len > 0 {
@@ -342,7 +470,7 @@ fn parse_ordered(line: &str) -> Option<Block> {
         if let Some(rest) = after_digits.strip_prefix('.') {
             if rest.starts_with(char::is_whitespace) {
                 return Some(Block::Ordered {
-                    level: indent / 2,
+                    level: columns / 2,
                     index: digits.to_string(),
                     inline: parse_inline(rest.trim_start()),
                 });
@@ -389,11 +517,9 @@ fn split_table_row(raw_line: &str) -> Vec<String> {
     if let Some(s) = raw.strip_suffix('|') {
         raw = s;
     }
-    let mut parts: Vec<String> = raw.split('|').map(|p| p.trim().to_string()).collect();
-    while parts.last().is_some_and(|p| p.is_empty()) {
-        parts.pop();
-    }
-    parts
+    // A-10 / FR-010: las celdas vacías finales se conservan; antes se hacía
+    // `pop()` y una cabecera `| Col1 | Col2 | |` perdía su tercera columna.
+    raw.split('|').map(|p| p.trim().to_string()).collect()
 }
 
 fn parse_table(lines: &[String], i: usize) -> Option<(Block, usize)> {
@@ -403,7 +529,13 @@ fn parse_table(lines: &[String], i: usize) -> Option<(Block, usize)> {
     let line = &lines[i];
     let next_line = &lines[i + 1];
 
-    if !line.contains('|') || !next_line.contains('|') {
+    if !line.contains('|') {
+        return None;
+    }
+
+    // A-10 / FR-010: GFM exige la línea separadora `|---|` como segunda línea.
+    // Sin ella las líneas son contenido normal y no una tabla.
+    if !is_table_separator_line(next_line) {
         return None;
     }
 
@@ -412,15 +544,17 @@ fn parse_table(lines: &[String], i: usize) -> Option<(Block, usize)> {
         return None;
     }
 
-    let mut raw_rows: Vec<Vec<String>> = Vec::new();
-    let mut separator_line: Option<String> = None;
-    let mut j = i;
+    // La cabecera fija `col_count` (D-04 / P9, regla protegida).
+    let header_cells = split_table_row(line);
+    if header_cells.is_empty() {
+        return None;
+    }
+    let col_count = header_cells.len();
 
+    let mut raw_rows: Vec<Vec<String>> = Vec::new();
+    let mut j = i + 2;
     while j < lines.len() && lines[j].contains('|') {
         if is_table_separator_line(&lines[j]) {
-            if separator_line.is_none() {
-                separator_line = Some(lines[j].clone());
-            }
             j += 1;
             continue;
         }
@@ -431,11 +565,6 @@ fn parse_table(lines: &[String], i: usize) -> Option<(Block, usize)> {
         j += 1;
     }
 
-    if raw_rows.is_empty() {
-        return None;
-    }
-
-    let col_count = raw_rows[0].len();
     for row in &mut raw_rows {
         if row.len() < col_count {
             row.resize(col_count, String::new());
@@ -444,13 +573,10 @@ fn parse_table(lines: &[String], i: usize) -> Option<(Block, usize)> {
         }
     }
 
-    let alignments = separator_line
-        .as_deref()
-        .map(|s| parse_alignments(s, col_count))
-        .unwrap_or_else(|| vec![ColumnAlign::Left; col_count]);
+    let alignments = parse_alignments(next_line, col_count);
 
-    let headers: Vec<Vec<InlineNode>> = raw_rows[0].iter().map(|c| parse_inline(c)).collect();
-    let rows: Vec<Vec<Vec<InlineNode>>> = raw_rows[1..]
+    let headers: Vec<Vec<InlineNode>> = header_cells.iter().map(|c| parse_inline(c)).collect();
+    let rows: Vec<Vec<Vec<InlineNode>>> = raw_rows
         .iter()
         .map(|r| r.iter().map(|c| parse_inline(c)).collect())
         .collect();
@@ -471,8 +597,9 @@ pub fn parse_markdown(markdown: &str) -> Vec<Block> {
         return Vec::new();
     }
 
-    let normalized = markdown.replace('\t', "    ");
-    let lines: Vec<String> = normalized.lines().map(ToString::to_string).collect();
+    // A-11 / FR-011: ya no se expande `\t` → 4 espacios por todo el documento;
+    // los tabuladores se conservan intactos dentro de `Block::CodeBlock`.
+    let lines: Vec<String> = markdown.lines().map(ToString::to_string).collect();
     let mut blocks: Vec<Block> = Vec::new();
     let mut i = 0;
 
@@ -486,7 +613,10 @@ pub fn parse_markdown(markdown: &str) -> Vec<Block> {
             let mut code_lines: Vec<String> = Vec::new();
             i += 1;
             while i < lines.len() {
-                if lines[i].trim().starts_with("```") {
+                // A-12 / FR-012: sólo una línea que es exactamente ``` (con
+                // espacios opcionales alrededor) cierra el bloque; una apertura
+                // pegada como ```rust queda dentro como contenido.
+                if lines[i].trim() == "```" {
                     i += 1;
                     break;
                 }
@@ -518,9 +648,28 @@ pub fn parse_markdown(markdown: &str) -> Vec<Block> {
             continue;
         }
 
-        if let Some(b) = parse_quote(line) {
-            blocks.push(b);
+        // A-27 / FR-021: todas las líneas `>` consecutivas forman un único
+        // `Block::Quote`; `>>` se apila sin dejar literales `>`.
+        if let Some(first_quote) = parse_quote(line) {
+            let mut quote_lines = vec![first_quote];
             i += 1;
+            while i < lines.len() {
+                match parse_quote(&lines[i]) {
+                    Some(next_quote) => {
+                        quote_lines.push(next_quote);
+                        i += 1;
+                    }
+                    None => break,
+                }
+            }
+            let mut inline: Vec<InlineNode> = Vec::new();
+            for (idx, content) in quote_lines.iter().enumerate() {
+                if idx > 0 {
+                    inline.push(InlineNode::Text("\n".into()));
+                }
+                inline.extend(parse_inline(content));
+            }
+            blocks.push(Block::Quote { inline });
             continue;
         }
 
@@ -651,13 +800,16 @@ mod tests {
 
     #[test]
     fn test_parse_lists_and_tasks() {
-        let md = "- [x] done\n- [ ] pending\n  * sub\n1. first";
+        // A-09 / FR-009: `Block::Task` lleva `level` y las subtareas anidadas
+        // ya no pierden su jerarquía.
+        let md = "- [x] done\n- [ ] pending\n  - [ ] subtask\n  * sub\n1. first";
         let blocks = parse_markdown(md);
-        assert_eq!(blocks.len(), 4);
+        assert_eq!(blocks.len(), 5);
         assert_eq!(
             blocks[0],
             Block::Task {
                 checked: true,
+                level: 0,
                 inline: vec![InlineNode::Text("done".into())]
             }
         );
@@ -665,23 +817,266 @@ mod tests {
             blocks[1],
             Block::Task {
                 checked: false,
+                level: 0,
                 inline: vec![InlineNode::Text("pending".into())]
             }
         );
         assert_eq!(
             blocks[2],
+            Block::Task {
+                checked: false,
+                level: 1,
+                inline: vec![InlineNode::Text("subtask".into())]
+            }
+        );
+        assert_eq!(
+            blocks[3],
             Block::Unordered {
                 level: 1,
                 inline: vec![InlineNode::Text("sub".into())]
             }
         );
         assert_eq!(
-            blocks[3],
+            blocks[4],
             Block::Ordered {
                 level: 0,
                 index: "1".into(),
                 inline: vec![InlineNode::Text("first".into())]
             }
+        );
+    }
+
+    #[test]
+    fn test_multibyte_indent_does_not_panic() {
+        // A-02 / FR-002: un espacio Unicode multibyte como indentación no debe
+        // usarse como índice de bytes (antes: panic por corte de codepoint).
+        let blocks = parse_markdown("\u{00a0}- item\n\u{00a0}1. ordered\n\u{00a0}- [ ] task");
+        assert!(blocks.iter().all(|b| !matches!(b, Block::Unordered { .. })));
+        assert_eq!(blocks.len(), 3);
+    }
+
+    #[test]
+    fn test_table_requires_gfm_separator() {
+        // A-10 / FR-010: sin línea `|---|` no hay tabla.
+        let blocks = parse_markdown("a | b\nc | d");
+        assert_eq!(blocks.len(), 2);
+        assert!(blocks.iter().all(|b| !matches!(b, Block::Table { .. })));
+    }
+
+    #[test]
+    fn test_table_keeps_trailing_empty_header_cells() {
+        // A-10 / FR-010: la cabecera `| Col1 | Col2 | |` define 3 columnas y
+        // las filas cortas se rellenan hasta ese `col_count`.
+        let blocks = parse_markdown("| Col1 | Col2 | |\n|---|---|---|\n| a | b |");
+        match &blocks[0] {
+            Block::Table {
+                headers, rows, ..
+            } => {
+                assert_eq!(headers.len(), 3);
+                assert_eq!(rows.len(), 1);
+                assert_eq!(rows[0].len(), 3);
+                assert!(rows[0][2].is_empty());
+            }
+            other => panic!("Se esperaba Table, llegó {other:?}"),
+        }
+    }
+
+    #[test]
+    fn test_tabs_preserved_and_counted_as_one_level() {
+        // A-11 / FR-011: el tabulador queda intacto en el bloque de código y
+        // equivale a un nivel de sangría en las listas.
+        let md = "```makefile\ntarget:\n\tcc main.c\n```\n\t- item";
+        let blocks = parse_markdown(md);
+        match &blocks[0] {
+            Block::CodeBlock { lines, .. } => {
+                assert_eq!(lines[1], "\tcc main.c");
+            }
+            other => panic!("Se esperaba CodeBlock, llegó {other:?}"),
+        }
+        assert_eq!(
+            blocks[1],
+            Block::Unordered {
+                level: 1,
+                inline: vec![InlineNode::Text("item".into())]
+            }
+        );
+    }
+
+    #[test]
+    fn test_intraword_underscore_is_literal() {
+        // A-12 / FR-012: `_` no abre cursiva en mitad de palabra.
+        assert_eq!(
+            parse_inline("mi_variable_larga"),
+            vec![InlineNode::Text("mi_variable_larga".into())]
+        );
+        assert_eq!(
+            parse_inline("foo__bar__"),
+            vec![InlineNode::Text("foo__bar__".into())]
+        );
+        assert_eq!(
+            parse_inline("_hola_"),
+            vec![InlineNode::Italic("hola".into())]
+        );
+    }
+
+    #[test]
+    fn test_code_block_closes_only_on_exact_fence() {
+        // A-12 / FR-012: una apertura pegada ```rust dentro del bloque no lo cierra.
+        let md = "```rust\nfn a() {}\n```rust\nfn b() {}\n```";
+        let blocks = parse_markdown(md);
+        assert_eq!(blocks.len(), 1);
+        match &blocks[0] {
+            Block::CodeBlock { lines, .. } => {
+                assert_eq!(lines, &["fn a() {}".to_string(), "```rust".to_string(), "fn b() {}".to_string()]);
+            }
+            other => panic!("Se esperaba CodeBlock, llegó {other:?}"),
+        }
+    }
+
+    #[test]
+    fn test_consecutive_quote_lines_form_one_block() {
+        // A-27 / FR-021: líneas `>` consecutivas → un único bloque, con `>>`
+        // anidado y sin literales `>`.
+        let blocks = parse_markdown("> línea 1\n> línea 2\n>> anidada");
+        assert_eq!(blocks.len(), 1);
+        match &blocks[0] {
+            Block::Quote { inline } => {
+                let text = inline_visible_text(inline);
+                assert!(!text.contains('>'));
+                assert!(text.contains('\n'));
+                assert!(text.contains("línea 1"));
+                assert!(text.contains("anidada"));
+            }
+            other => panic!("Se esperaba Quote, llegó {other:?}"),
+        }
+    }
+
+    #[test]
+    fn test_image_with_empty_alt_is_supported() {
+        // A-07 / FR-007: `![](url)` es válido y `visible_text()` es exactamente
+        // lo que el renderizador dibuja.
+        let nodes = parse_inline("![](a.png)");
+        assert_eq!(
+            nodes,
+            vec![InlineNode::Image {
+                alt: String::new(),
+                target: "a.png".into()
+            }]
+        );
+        assert_eq!(nodes[0].visible_text(), "🖼 [img]");
+        assert_eq!(
+            parse_inline("![Diagrama](a.png)")[0].visible_text(),
+            "🖼 [Diagrama]"
+        );
+    }
+
+    #[test]
+    fn test_slugify_heading_anchors() {
+        assert_eq!(slugify("Instalación rápida!"), "instalación-rápida");
+        assert_eq!(slugify("Foo Bar"), "foo-bar");
+        assert_eq!(slugify("mi_variable"), "mi_variable");
+    }
+
+    #[test]
+    fn test_searchable_text_matches_rendered_content() {
+        // A-08 / FR-008: ni el lenguaje del fence, ni las filas ocultas, ni el
+        // separador sintético " | " son texto indexado.
+        let code = parse_markdown("```makefile\ntarget:\n```");
+        assert!(!code[0].searchable_text().contains("makefile"));
+
+        let mut md = String::from("| h |\n|---|\n");
+        for n in 0..600 {
+            md.push_str(&format!("| fila{n} |\n"));
+        }
+        let table = parse_markdown(&md);
+        let indexed = table[0].searchable_text();
+        assert!(indexed.contains("fila0"));
+        assert!(!indexed.contains("fila550"));
+        assert!(!indexed.contains(" | "));
+    }
+
+    #[test]
+    fn test_quickstart_fixture_parses_without_panic() {
+        // quickstart.md §2: el fixture completo de validación, con tabulador
+        // real, `>>`, cabecera de 3 columnas y bloque makefile.
+        let md = "- [ ] Padre\n  - [ ] Hija\n\t- Con tabulador\n\n\
+                  > Cita línea 1\n> Cita línea 2\n>> Anidada\n\n\
+                  | Col1 | Col2 | |\n|---|---|---|\n| a | b | c |\n\n\
+                  ```makefile\ntarget:\n\tcc main.c\n```\n\n\
+                  mi_variable_larga\n";
+        let blocks = parse_markdown(md);
+
+        // Tarea anidada + viñeta con tabulador (un nivel).
+        assert_eq!(
+            blocks[0],
+            Block::Task {
+                checked: false,
+                level: 0,
+                inline: vec![InlineNode::Text("Padre".into())]
+            }
+        );
+        assert_eq!(
+            blocks[1],
+            Block::Task {
+                checked: false,
+                level: 1,
+                inline: vec![InlineNode::Text("Hija".into())]
+            }
+        );
+        assert_eq!(
+            blocks[2],
+            Block::Unordered {
+                level: 1,
+                inline: vec![InlineNode::Text("Con tabulador".into())]
+            }
+        );
+
+        // Cita agrupada en un solo bloque, sin literales `>`.
+        let quotes: Vec<_> = blocks
+            .iter()
+            .filter(|b| matches!(b, Block::Quote { .. }))
+            .collect();
+        assert_eq!(quotes.len(), 1);
+        let text = inline_visible_text(match quotes[0] {
+            Block::Quote { inline } => inline,
+            _ => unreachable!(),
+        });
+        assert!(text.contains("Cita línea 1\nCita línea 2"));
+        assert!(text.contains("Anidada"));
+        assert!(!text.contains('>'));
+
+        // Tabla de 3 columnas con la celda vacía de la cabecera conservada.
+        let table = blocks
+            .iter()
+            .find_map(|b| match b {
+                Block::Table {
+                    headers,
+                    alignments,
+                    ..
+                } => Some((headers.clone(), alignments.clone())),
+                _ => None,
+            })
+            .expect("debe haber tabla");
+        assert_eq!(table.0.len(), 3);
+        assert!(table.0[2].is_empty());
+        assert_eq!(table.1.len(), 3);
+
+        // Bloque de código con el tabulador literal y sin el lenguaje indexado.
+        let code = blocks
+            .iter()
+            .find_map(|b| match b {
+                Block::CodeBlock { lines, .. } => Some(lines.clone()),
+                _ => None,
+            })
+            .expect("debe haber bloque de código");
+        assert_eq!(code, vec!["target:".to_string(), "\tcc main.c".to_string()]);
+
+        // `mi_variable_larga` es texto literal, no cursiva.
+        assert!(
+            blocks
+                .iter()
+                .any(|b| matches!(b, Block::Paragraph { inline }
+                    if inline.iter().any(|n| matches!(n, InlineNode::Text(t) if t == "mi_variable_larga"))))
         );
     }
 
