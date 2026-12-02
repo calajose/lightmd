@@ -1,7 +1,8 @@
 [package]
 name = "lightmd"
-version = "0.6.0"
+version = "0.6.1"
 edition = "2021"
+rust-version = "1.80"
 authors = ["José Manuel Cala <jmcala@protonmail.com>"]
 description = "Visor Markdown ultraligero y nativo en Rust (egui/eframe) para Linux y Windows"
 license = "MIT"
@@ -28,7 +29,6 @@ eframe = { version = "0.31", default-features = false, features = [
     "x11",
 ] }
 egui = "0.31"
-egui_extras = "0.31"
 image = { version = "0.25", default-features = false, features = ["png"] }
 open = "5"
 rfd = "0.15"

@@ -19,14 +19,15 @@ Instrucciones permanentes para sesiones de OpenCode y colaboradores en `lightmd`
   6. Mostrar `git log --oneline --graph -10`.
 - Esta orden del usuario cuenta como la solicitud explícita que exige la regla 1.
 
-## Constitución vigente (Fase actual: documentar y proteger, NO mejorar)
+## Constitución vigente (Fase actual: mantenimiento de un sistema en producción)
 
-`.specify/memory/constitution.md` (v1.0.0, ratificada el 2026-11-28) gobierna la fase actual y prevalece sobre cualquier otra práctica:
+`.specify/memory/constitution.md` (v2.0.0, ratificada el 2026-11-28, enmendada el 2026-11-29) gobierna la fase actual y prevalece sobre cualquier otra práctica:
 
-- **I. El comportamiento actual es sagrado (INNEGOCIABLE):** ningún cambio de comportamiento observable (flags de CLI, parser Markdown, renderizado gráfico `egui`/`eframe`, temas, búsqueda, zoom, atajos, límites de seguridad, diagnóstico y logs) sin decisión explícita y por escrito del negocio, aunque parezca un bug.
+- **I. El comportamiento observable puede evolucionar:** el comportamiento (flags de CLI, parser Markdown, renderizado gráfico `egui`/`eframe`, temas, búsqueda, zoom, atajos, límites de seguridad, diagnóstico y logs) ya no es sagrado por defecto; se permiten nuevas funcionalidades y cambios, siempre que nazcan en una spec escrita (`/speckit.specify`) y `cargo test` quede en verde. La línea base documentada en las specs `000`–`005` sigue siendo la referencia de regresión.
 - **II. Evidencia obligatoria (INNEGOCIABLE):** toda afirmación sobre el sistema debe respaldarse con fichero y líneas (`src/foo.rs::L10-L25`), dato real de entorno/persistencia o testimonio del negocio (nombre y fecha `YYYY-MM-DD`). Las inferencias no verificadas se etiquetan como `SUPOSICIÓN:` y se convierten en preguntas abiertas.
-- **III. Los hallazgos no se corrigen, se registran (INNEGOCIABLE):** bugs, riesgos y rarezas se anotan en el registro de anomalías (*append-only*) con su clasificación; corregirlos pertenece al módulo siguiente.
-- **IV. Cero dependencias nuevas y cero refactors (INNEGOCIABLE):** prohibido añadir/actualizar crates en `Cargo.toml`/`Cargo.lock` o reorganizar/limpiar código en esta fase.
+- **III. Los hallazgos se registran antes de corregirse:** bugs, riesgos y rarezas se anotan primero en el registro de anomalías (*append-only*) con su clasificación; corregir está permitido en esta fase, pero toda corrección debe tener su entrada y añadir al cerrarla la fecha y la evidencia del cambio, sin reescribir lo ya registrado.
+- **IV. Dependencias nuevas justificadas y aprobadas:** añadir un crate exige justificación en la spec correspondiente (por qué no basta `std`) y aprobación explícita y por escrito del negocio, con preferencia por la biblioteca estándar; `Cargo.toml`/`Cargo.lock` se actualizan en el mismo cambio y `cargo test` sigue en verde. Los refactors están permitidos si preservan el comportamiento verificado por la suite.
+- **V. Ningún cambio retroactivo sobre datos persistentes (INNEGOCIABLE):** si existen datos persistidos (base de datos, ficheros de estado, preferencias), nunca se modifican, transforman ni borran, pase lo que pase con la lógica; ante un conflicto prevalecen los datos y la lógica se adapta a ellos.
 
 ## Régimen de especificaciones privadas
 
@@ -39,7 +40,7 @@ Instrucciones permanentes para sesiones de OpenCode y colaboradores en `lightmd`
 ## Verificación y comandos
 
 ```bash
-cargo test                                         # Suite completa (12 unit tests en lib + 3 en bin, ~0.2s, headless)
+cargo test                                         # Suite completa (39 unit tests en lib + 4 en bin, ~0.2s, headless)
 cargo test --lib parser::tests::test_hr_detection  # Ejecutar un único test de librería
 cargo test --bin lightmd tests::test_cli_version_flag # Ejecutar un único test del binario
 cargo run -- --diagnose                            # Informe de entorno (OS, sesión, DISPLAY/WAYLAND, ruta de log)
@@ -47,7 +48,7 @@ cargo run -- --debug README.md                     # Arrancar GUI registrando m�
 RUSTFLAGS="-C target-cpu=native" cargo build --release # Build nativo optimizado (usado por scripts/install_linux.sh)
 ```
 
-- **Tests 100 % headless:** ninguna prueba abre ventana de `eframe`/Wayland/X11. Los tests cubren `parser.rs`, `theme.rs`, `diagnostics.rs`, el parseo CLI de `main.rs` y la decodificación del icono PNG embebido (`include_bytes!("../resources/lightmd.png")`) + constantes de `viewer.rs`.
+- **Tests 100 % headless:** ninguna prueba abre ventana de `eframe`/Wayland/X11. Los tests cubren `parser.rs`, `theme.rs`, `diagnostics.rs`, el parseo CLI de `main.rs`, la lógica de `viewer.rs` (codificación A-04, anclas A-03, resaltado A-01/A-05/A-06 y fuente bold A-14) y la decodificación del icono PNG embebido (`include_bytes!("../resources/lightmd.png")`) + constantes de `viewer.rs`.
 - **CI (`.github/workflows/release.yml`):** se dispara en tags `v*` o `workflow_dispatch`; ejecuta `cargo test --locked` en `ubuntu-latest` y `cargo build --release --locked` en `ubuntu-latest` y `windows-latest`.
 
 ## Arquitectura y particularidades del código
@@ -57,15 +58,16 @@ Visor Markdown nativo de 64 bits en Rust (`egui`/`eframe` 0.31 con `glow`, `wayl
 - `src/lib.rs`: expone `diagnostics`, `parser`, `theme`, `viewer` y `VERSION`.
 - `src/main.rs`: parseo manual de argumentos (`parse_cli_args`) sin `clap`.
   - **Flags heredados silenciosos:** `--safe-render` y `--grid-tables` (de v0.4/v0.5) se aceptan y se ignoran (`no-op`) para no romper lanzadores antiguos; cualquier otro flag desconocido devuelve `ExitCode::from(2)`.
-  - Sólo toma el **primer** argumento posicional como ruta de archivo; los siguientes se ignoran.
+  - Sólo toma el **primer** argumento posicional como ruta de archivo; los siguientes se ignoran **avisando en `stderr`** (A-18), sin alterar el código de salida.
 - `src/parser.rs`: parser Markdown propio, línea a línea, sin crates de Markdown externos y sin dependencias de GUI.
-  - Convierte tabuladores `\t` en 4 espacios antes de parsear.
-  - No soporta formato inline anidado (p. ej. negrita dentro de cursiva) ni bloques `Quote` multilínea agrupados (cada línea `>` emite su propio `Block::Quote`).
-  - `Block::searchable_text()` define el texto plano exacto sobre el que busca `Ctrl+F` (incluye el nombre del lenguaje en `CodeBlock` y une celdas de tabla con `" | "`).
+  - **No normaliza tabuladores**: el `\t` se conserva literal en los bloques de código y cuenta como **1 nivel** (2 columnas) en listas y tareas (A-11).
+  - No soporta formato inline anidado (p. ej. negrita dentro de cursiva). Las líneas `>` consecutivas **sí** se agrupan en un único `Block::Quote` (con `InlineNode::Text("\n")` entre líneas) y `>>` se anida (A-27).
+  - `_`/`__` sólo abren énfasis en frontera no alfanumérica: `mi_variable_larga` es texto literal (A-12). El cierre de fence exige la línea exacta ` ``` `.
+  - `Block::searchable_text()` define el texto plano exacto sobre el que busca `Ctrl+F`: **sin** el nombre del lenguaje del fence, sólo las filas visibles de tabla (`take(MAX_TABLE_ROWS)`) y uniendo celdas con `"\n"` (A-08).
 - `src/viewer.rs`: estado y renderizado en un único surface de `eframe` (0 sub-ventanas X11).
   - **Límites hardcodeados:** `MAX_FILE_BYTES = 8_000_000` (archivos > 8 MB piden confirmación modal antes de leerse), `MAX_TABLE_ROWS = 500` (filas adicionales se truncan mostrando `… y N filas más`), `MAX_SEARCH_MATCHES = 2000`, `MIN_COL_PX = 68.0`, `MAX_COL_PX = 420.0`, zoom `[0.7, 2.0]`.
-  - **Fallback de codificación:** si un archivo no es UTF-8 válido, `open_path` hace fallback byte a `char` (Latin-1/ISO-8859-1) en lugar de fallar.
-  - **Imágenes Markdown (`![alt](target)`):** no se renderizan como texturas inline en el documento; se muestran como enlaces clicables `🖼 [alt]` (o `[img]`) que se abren con `open::that`.
-  - **Enlaces relativos:** si terminan en `.md`, `.markdown`, `.mdown`, `.mkd` o `.txt` y existen respecto al directorio del archivo actual, se abren dentro del propio visor; el resto se delega al sistema vía `open::that`.
+  - **Codificación:** `decode_file_bytes` detecta BOM UTF-16LE/BE → UTF-8 válido → heurística Latin-1 / `from_utf8_lossy`, en lugar del fallback Latin-1 ciego (A-04).
+  - **Imágenes Markdown (`![alt](target)`):** no se renderizan como texturas inline en el documento; se muestran como enlaces clicables `🖼 [alt]` (o `[img]` con `alt` vacío) que se abren con `open::that` y **sí participan** en el resaltado de búsqueda (A-05, A-07).
+  - **Enlaces relativos:** si terminan en `.md`, `.markdown`, `.mdown`, `.mkd` o `.txt` y existen respecto al directorio del archivo actual, se abren dentro del propio visor; el resto se delega al sistema vía `open::that`. Un fragmento `#ancla` resuelve contra los slugs GFM de los encabezados y desplaza el scroll; sin coincidencia no hay modal (A-03).
 - `src/theme.rs`: autodetección de modo oscuro sin crates externos (`reg query` en Windows, `defaults read` en macOS, y en Linux `GTK_THEME` → `gsettings` GNOME → `~/.config/kdeglobals` KDE).
 - `src/diagnostics.rs`: log *best-effort* en `$XDG_STATE_HOME/lightmd/lightmd.log` (o `~/.local/state/lightmd/lightmd.log`); se trunca automáticamente a vacío cuando supera `MAX_LOG_BYTES = 1_000_000` (1 MB).

@@ -103,6 +103,32 @@ pub fn apply_egui_theme(ctx: &egui::Context, dark_mode: bool) -> ThemePalette {
     palette
 }
 
+/// Nombre de la familia de negrita embebida en el binario (A-14 / FR-014).
+pub const BOLD_FONT_FAMILY: &str = "lightmd-bold";
+
+/// Open Sans Bold (SIL OFL 1.1 — véase `resources/lightmd-bold-OFL.txt`).
+/// Es un recurso, no una dependencia: no requiere aprobación de principio IV.
+const BOLD_FONT_TTF: &[u8] = include_bytes!("../resources/lightmd-bold.ttf");
+
+/// Registra la fuente bold embebida en egui. Se llama **una sola vez** al
+/// arrancar, antes del primer frame, para no invalidar el atlas de fuentes en
+/// cada cambio de tema (A-14 / FR-014).
+pub fn register_bold_font(ctx: &egui::Context) {
+    let mut fonts = egui::FontDefinitions::default();
+    fonts.font_data.insert(
+        BOLD_FONT_FAMILY.to_owned(),
+        egui::FontData::from_static(BOLD_FONT_TTF).into(),
+    );
+    fonts
+        .families
+        .entry(egui::FontFamily::Name(std::sync::Arc::from(
+            BOLD_FONT_FAMILY,
+        )))
+        .or_default()
+        .push(BOLD_FONT_FAMILY.to_owned());
+    ctx.set_fonts(fonts);
+}
+
 pub fn detect_system_dark_mode() -> bool {
     if cfg!(target_os = "windows") {
         is_dark_windows()
@@ -193,5 +219,36 @@ mod tests {
         let light = ThemePalette::light();
         assert_ne!(dark.bg, light.bg);
         assert_ne!(dark.fg, light.fg);
+    }
+
+    #[test]
+    fn test_bold_font_resource_is_valid_ttf() {
+        // A-14 / FR-014: el recurso embebido es un TTF real y su cabecera
+        // declara un nombre de familia no vacío.
+        assert!(BOLD_FONT_TTF.len() > 1024);
+        let sfnt = u32::from_be_bytes(BOLD_FONT_TTF[0..4].try_into().unwrap());
+        assert_eq!(sfnt, 0x0001_0000, "no es un TTF/OTF TrueType");
+        assert_eq!(BOLD_FONT_FAMILY, "lightmd-bold");
+    }
+
+    #[test]
+    fn test_register_bold_font_adds_family() {
+        // A-14 / FR-014: tras registrar, egui conoce la familia embebida.
+        let ctx = egui::Context::default();
+        register_bold_font(&ctx);
+        // egui sólo materializa las fuentes tras el primer frame.
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                ui.label(egui::RichText::new("LightMD").strong());
+            });
+        });
+        let families = ctx.fonts(|f| f.families());
+        assert!(families.contains(&egui::FontFamily::Name(
+            std::sync::Arc::from(BOLD_FONT_FAMILY)
+        )));
+
+        // Y la familia es utilizable: tiene glifos para texto en negrita.
+        let font_id = egui::FontId::new(16.0, egui::FontFamily::Name(BOLD_FONT_FAMILY.into()));
+        assert!(ctx.fonts(|f| f.has_glyphs(&font_id, "LightMD áéíóúñ")));
     }
 }

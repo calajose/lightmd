@@ -1,12 +1,14 @@
 //! Interfaz gráfica nativa de LightMD Viewer construida con egui / eframe.
 
 use crate::diagnostics;
-use crate::parser::{inline_visible_text, parse_markdown, Block, ColumnAlign, InlineNode};
-use crate::theme::{apply_egui_theme, detect_system_dark_mode, ThemePalette};
+use crate::parser::{inline_visible_text, parse_markdown, slugify, Block, ColumnAlign, InlineNode};
+use crate::theme::{
+    apply_egui_theme, detect_system_dark_mode, register_bold_font, ThemePalette, BOLD_FONT_FAMILY,
+};
 use egui::text::{LayoutJob, TextFormat};
 use egui::{
     Align, Color32, CornerRadius, FontFamily, FontId, Key, Margin, Modifiers, Pos2, Rect, RichText,
-    ScrollArea, Sense, Shape, Stroke, StrokeKind, TextureHandle, TextureOptions, Ui, Vec2,
+    ScrollArea, Sense, Shape, Stroke, TextureHandle, TextureOptions, Ui, Vec2,
 };
 use std::fs;
 use std::path::PathBuf;
@@ -17,11 +19,49 @@ pub const DEFAULT_WIDTH: f32 = 980.0;
 pub const DEFAULT_HEIGHT: f32 = 700.0;
 pub const MAX_COL_PX: f32 = 420.0;
 pub const MIN_COL_PX: f32 = 68.0;
-pub const MAX_TABLE_ROWS: usize = 500;
+/// Tope de filas de tabla visibles: declarado en el parser (A-08) para que el
+/// índice de búsqueda y el renderizador compartan la misma constante.
+pub use crate::parser::MAX_TABLE_ROWS;
 pub const MAX_FILE_BYTES: u64 = 8_000_000;
 pub const MAX_SEARCH_MATCHES: usize = 2000;
 
+/// Rango de zoom (A-15 / FR-015): fuente única de verdad para el `clamp`.
+pub const ZOOM_MIN: f32 = 0.7;
+pub const ZOOM_MAX: f32 = 2.0;
+pub const ZOOM_DEFAULT: f32 = 1.0;
+
+/// Nombre mostrable de un archivo (A-15 / FR-015): centraliza la extracción de
+/// `file_name` usada en el título de la ventana y en la barra de herramientas.
+pub fn display_file_name(path: &std::path::Path) -> String {
+    path.file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_else(|| path.display().to_string())
+}
+
 const APP_ICON_PNG: &[u8] = include_bytes!("../resources/lightmd.png");
+
+/// A-15 / FR-015: el PNG embebido se decodifica **una sola vez** por proceso y
+/// se reutiliza para el icono de la ventana y para la textura de la barra.
+static APP_ICON_CACHE: std::sync::OnceLock<Option<AppIconData>> = std::sync::OnceLock::new();
+
+struct AppIconData {
+    rgba: Vec<u8>,
+    width: u32,
+    height: u32,
+}
+
+fn app_icon_data() -> Option<&'static AppIconData> {
+    APP_ICON_CACHE
+        .get_or_init(|| {
+            let img = image::load_from_memory(APP_ICON_PNG).ok()?.into_rgba8();
+            Some(AppIconData {
+                width: img.width(),
+                height: img.height(),
+                rgba: img.into_raw(),
+            })
+        })
+        .as_ref()
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SearchMatch {
@@ -30,12 +70,11 @@ pub struct SearchMatch {
 }
 
 pub fn load_app_icon() -> Option<egui::IconData> {
-    let img = image::load_from_memory(APP_ICON_PNG).ok()?.into_rgba8();
-    let (width, height) = img.dimensions();
+    let data = app_icon_data()?;
     Some(egui::IconData {
-        rgba: img.into_raw(),
-        width,
-        height,
+        rgba: data.rgba.clone(),
+        width: data.width,
+        height: data.height,
     })
 }
 
@@ -59,6 +98,10 @@ pub struct MarkdownViewerApp {
     pub diagnostics_text: String,
     pub error_modal: Option<String>,
     pub pending_large_file: Option<(PathBuf, u64)>,
+    /// A-03 / FR-003: anclas `slug → índice de bloque` de los encabezados.
+    pub heading_anchors: Vec<(String, usize)>,
+    /// A-03 / FR-003: bloque al que desplazar el scroll en el siguiente frame.
+    pub pending_scroll_to_block: Option<usize>,
     toolbar_icon: Option<TextureHandle>,
 }
 
@@ -71,11 +114,16 @@ impl MarkdownViewerApp {
     ) -> Self {
         let is_dark = dark_mode.unwrap_or_else(detect_system_dark_mode);
         apply_egui_theme(&cc.egui_ctx, is_dark);
+        // A-14 / FR-014: la fuente bold embebida se registra una sola vez.
+        register_bold_font(&cc.egui_ctx);
 
-        let toolbar_icon = image::load_from_memory(APP_ICON_PNG).ok().map(|img| {
-            let rgba = img.into_rgba8();
-            let size = [rgba.width() as usize, rgba.height() as usize];
-            let color_image = egui::ColorImage::from_rgba_unmultiplied(size, rgba.as_raw());
+        // A-15 / FR-015: se reutiliza el PNG ya decodificado por `app_icon_data`
+        // en lugar de decodificarlo una segunda vez.
+        let toolbar_icon = app_icon_data().map(|data| {
+            let color_image = egui::ColorImage::from_rgba_unmultiplied(
+                [data.width as usize, data.height as usize],
+                &data.rgba,
+            );
             cc.egui_ctx
                 .load_texture("lightmd_toolbar_icon", color_image, TextureOptions::LINEAR)
         });
@@ -100,6 +148,8 @@ impl MarkdownViewerApp {
             diagnostics_text: String::new(),
             error_modal: None,
             pending_large_file: None,
+            heading_anchors: Vec::new(),
+            pending_scroll_to_block: None,
             toolbar_icon,
         };
 
@@ -149,14 +199,10 @@ impl MarkdownViewerApp {
             }
         };
 
-        let content = match String::from_utf8(bytes) {
-            Ok(s) => s,
-            Err(err) => err
-                .into_bytes()
-                .into_iter()
-                .map(|b| b as char)
-                .collect::<String>(),
-        };
+        // A-04 / FR-004: detección de codificación (BOM UTF-16 → UTF-8 →
+        // heurística Latin-1 / UTF-8 dañado) en lugar del fallback Latin-1
+        // ciego que estropeaba las tildes UTF-8 válidas.
+        let content = decode_file_bytes(&bytes);
 
         let started = Instant::now();
         let blocks = parse_markdown(&content);
@@ -176,10 +222,7 @@ impl MarkdownViewerApp {
             ));
         }
 
-        let file_name = path
-            .file_name()
-            .map(|n| n.to_string_lossy().to_string())
-            .unwrap_or_else(|| path.display().to_string());
+        let file_name = display_file_name(&path);
 
         ctx.send_viewport_cmd(egui::ViewportCommand::Title(format!(
             "{file_name} — {APP_NAME}"
@@ -192,7 +235,10 @@ impl MarkdownViewerApp {
             elapsed.as_secs_f64() * 1000.0
         );
         self.current_file = Some(path);
+        // A-03 / FR-003: anclas de los encabezados para los enlaces `#sección`.
+        self.heading_anchors = build_heading_anchors(&blocks);
         self.blocks = blocks;
+        self.pending_scroll_to_block = None;
         self.search_matches.clear();
         self.search_index = None;
         self.search_truncated = false;
@@ -210,6 +256,17 @@ impl MarkdownViewerApp {
     pub fn toggle_theme(&mut self, ctx: &egui::Context) {
         self.dark_mode = !self.dark_mode;
         apply_egui_theme(ctx, self.dark_mode);
+    }
+
+    /// A-15: método único de cambio de zoom (antes la fórmula y el rango
+    /// `[0.7, 2.0]` estaban duplicados en los atajos y en el menú «Ver»).
+    fn apply_zoom(&mut self, delta: f32) {
+        self.zoom = (self.zoom + delta).clamp(ZOOM_MIN, ZOOM_MAX);
+    }
+
+    /// A-15: restablecimiento de zoom centralizado.
+    fn reset_zoom(&mut self) {
+        self.zoom = ZOOM_DEFAULT;
     }
 
     pub fn show_search(&mut self) {
@@ -327,9 +384,24 @@ impl MarkdownViewerApp {
             return;
         }
 
+        // A-03 / FR-003: separar la ruta del fragmento `#ancla`. Un enlace
+        // `#seccion` sin ruta apunta al documento abierto.
+        let (path_part, fragment) = match target.split_once('#') {
+            Some((path, frag)) => (path, Some(frag)),
+            None => (target, None),
+        };
+        let anchor = fragment
+            .filter(|f| !f.is_empty())
+            .and_then(|f| self.anchor_block_index(f));
+
+        if path_part.is_empty() {
+            self.pending_scroll_to_block = anchor;
+            return;
+        }
+
         if let Some(current) = &self.current_file {
             if let Some(parent) = current.parent() {
-                let candidate = parent.join(target);
+                let candidate = parent.join(path_part);
                 if candidate.exists() {
                     let ext = candidate
                         .extension()
@@ -338,6 +410,9 @@ impl MarkdownViewerApp {
                         .to_lowercase();
                     if matches!(ext.as_str(), "md" | "markdown" | "mdown" | "mkd" | "txt") {
                         self.open_path(ctx, candidate, false);
+                        // Sólo si el destino existe: si no hay ancla coincide
+                        // con `None` y la vista no se mueve ni lanza modal.
+                        self.pending_scroll_to_block = anchor;
                         return;
                     }
                     let _ = open::that(&candidate);
@@ -349,7 +424,17 @@ impl MarkdownViewerApp {
             }
         }
 
-        let _ = open::that(target);
+        let _ = open::that(path_part);
+    }
+
+    /// Índice de bloque del encabezado cuyo slug coincide con `fragment`
+    /// (A-03 / FR-003). Sin coincidencia devuelve `None`: no hay modal de error.
+    fn anchor_block_index(&self, fragment: &str) -> Option<usize> {
+        let wanted = fragment.to_lowercase();
+        self.heading_anchors
+            .iter()
+            .find(|(slug, _)| *slug == wanted)
+            .map(|&(_, idx)| idx)
     }
 
     fn handle_shortcuts(&mut self, ctx: &egui::Context) {
@@ -413,10 +498,10 @@ impl MarkdownViewerApp {
             self.hide_search();
         }
         if let Some(d) = zoom_delta {
-            self.zoom = (self.zoom + d).clamp(0.7, 2.0);
+            self.apply_zoom(d);
         }
         if zoom_reset {
-            self.zoom = 1.0;
+            self.reset_zoom();
         }
     }
 
@@ -449,15 +534,15 @@ impl MarkdownViewerApp {
                 }
                 ui.separator();
                 if ui.button("Aumentar zoom  (Ctrl++)").clicked() {
-                    self.zoom = (self.zoom + 0.1).clamp(0.7, 2.0);
+                    self.apply_zoom(0.1);
                     ui.close_menu();
                 }
                 if ui.button("Reducir zoom  (Ctrl+-)").clicked() {
-                    self.zoom = (self.zoom - 0.1).clamp(0.7, 2.0);
+                    self.apply_zoom(-0.1);
                     ui.close_menu();
                 }
                 if ui.button("Restablecer zoom  (Ctrl+0)").clicked() {
-                    self.zoom = 1.0;
+                    self.reset_zoom();
                     ui.close_menu();
                 }
             });
@@ -513,8 +598,7 @@ impl MarkdownViewerApp {
             let file_label = self
                 .current_file
                 .as_ref()
-                .and_then(|p| p.file_name())
-                .map(|n| n.to_string_lossy().to_string())
+                .map(|p| display_file_name(p))
                 .unwrap_or_else(|| "Ningún archivo abierto".to_string());
             ui.label(RichText::new(file_label).color(palette.muted_fg).strong());
         });
@@ -584,9 +668,13 @@ impl MarkdownViewerApp {
 
         let mut clicked_link: Option<String> = None;
         let mut copied_code = false;
-        let blocks = self.blocks.clone();
+        // A-15 / FR-015: el documento se itera por referencia; ya no se clona
+        // un `Vec<Block>` completo en cada fotograma.
+        let blocks = &self.blocks;
         let zoom = self.zoom;
         let scroll_to_match = self.scroll_to_match;
+        // A-03 / FR-003: bloque pendiente de ancla; se consume en este frame.
+        let scroll_to_block = self.pending_scroll_to_block;
 
         ScrollArea::vertical()
             .id_salt("main_document_scroll")
@@ -600,6 +688,16 @@ impl MarkdownViewerApp {
                         for (block_idx, block) in blocks.iter().enumerate() {
                             let is_active_block = active_match
                                 .is_some_and(|m| m.block_index == block_idx);
+                            // A-06: dentro de un mismo bloque sólo la ocurrencia
+                            // concreta seleccionada debe pintarse como activa.
+                            let active_occurrence = if is_active_block {
+                                active_match.map(|m| m.match_in_block)
+                            } else {
+                                None
+                            };
+                            // Contador global de coincidencias dentro del bloque,
+                            // compartido por todos los nodos y celdas que lo forman.
+                            let mut match_counter = 0usize;
 
                             match block {
                                 Block::Blank => {
@@ -630,9 +728,11 @@ impl MarkdownViewerApp {
                                         4 => (15.0 * zoom, 8.0 * zoom, 3.0 * zoom),
                                         _ => (14.0 * zoom, 6.0 * zoom, 2.0 * zoom),
                                     };
-                                    if !last_was_blank {
-                                        ui.add_space(top_space);
-                                    }
+                                    // A-13 / FR-013: el margen superior del
+                                    // encabezado se aplica siempre; la línea
+                                    // en blanco previa sólo lo añade, nunca lo
+                                    // sustituye.
+                                    ui.add_space(top_space);
                                     let resp = render_inline_content(
                                         ui,
                                         inline,
@@ -640,10 +740,11 @@ impl MarkdownViewerApp {
                                         true,
                                         palette,
                                         &active_query,
-                                        is_active_block,
+                                        active_occurrence,
+                                        &mut match_counter,
                                         &mut clicked_link,
                                     );
-                                    if is_active_block && scroll_to_match {
+                                    if (is_active_block && scroll_to_match) || scroll_to_block == Some(block_idx) {
                                         resp.scroll_to_me(Some(Align::Center));
                                     }
                                     if *level <= 2 {
@@ -667,10 +768,11 @@ impl MarkdownViewerApp {
                                         false,
                                         palette,
                                         &active_query,
-                                        is_active_block,
+                                        active_occurrence,
+                                        &mut match_counter,
                                         &mut clicked_link,
                                     );
-                                    if is_active_block && scroll_to_match {
+                                    if (is_active_block && scroll_to_match) || scroll_to_block == Some(block_idx) {
                                         resp.scroll_to_me(Some(Align::Center));
                                     }
                                     ui.add_space(3.0 * zoom);
@@ -693,7 +795,8 @@ impl MarkdownViewerApp {
                                                 false,
                                                 palette,
                                                 &active_query,
-                                                is_active_block,
+                                                active_occurrence,
+                                                &mut match_counter,
                                                 &mut clicked_link,
                                             );
                                         });
@@ -706,14 +809,22 @@ impl MarkdownViewerApp {
                                         CornerRadius::same(2),
                                         palette.quote_bar,
                                     );
-                                    if is_active_block && scroll_to_match {
+                                    if (is_active_block && scroll_to_match) || scroll_to_block == Some(block_idx) {
                                         frame_resp.response.scroll_to_me(Some(Align::Center));
                                     }
                                     ui.add_space(4.0 * zoom);
                                 }
-                                Block::Task { checked, inline } => {
+                                Block::Task {
+                                    checked,
+                                    inline,
+                                    level,
+                                } => {
                                     let resp = ui.horizontal_top(|ui| {
-                                        ui.add_space(8.0);
+                                        // A-09 / FR-009: la sangría de la
+                                        // subtarea escala igual que en listas.
+                                        ui.add_space(
+                                            (8.0 + (*level as f32) * 18.0) * zoom,
+                                        );
                                         let icon = if *checked { "☑" } else { "☐" };
                                         let color = if *checked {
                                             palette.link_fg
@@ -732,11 +843,12 @@ impl MarkdownViewerApp {
                                             false,
                                             palette,
                                             &active_query,
-                                            is_active_block,
+                                            active_occurrence,
+                                            &mut match_counter,
                                             &mut clicked_link,
                                         );
                                     });
-                                    if is_active_block && scroll_to_match {
+                                    if (is_active_block && scroll_to_match) || scroll_to_block == Some(block_idx) {
                                         resp.response.scroll_to_me(Some(Align::Center));
                                     }
                                     ui.add_space(2.0 * zoom);
@@ -762,11 +874,12 @@ impl MarkdownViewerApp {
                                             false,
                                             palette,
                                             &active_query,
-                                            is_active_block,
+                                            active_occurrence,
+                                            &mut match_counter,
                                             &mut clicked_link,
                                         );
                                     });
-                                    if is_active_block && scroll_to_match {
+                                    if (is_active_block && scroll_to_match) || scroll_to_block == Some(block_idx) {
                                         resp.response.scroll_to_me(Some(Align::Center));
                                     }
                                     ui.add_space(2.0 * zoom);
@@ -791,11 +904,12 @@ impl MarkdownViewerApp {
                                             false,
                                             palette,
                                             &active_query,
-                                            is_active_block,
+                                            active_occurrence,
+                                            &mut match_counter,
                                             &mut clicked_link,
                                         );
                                     });
-                                    if is_active_block && scroll_to_match {
+                                    if (is_active_block && scroll_to_match) || scroll_to_block == Some(block_idx) {
                                         resp.response.scroll_to_me(Some(Align::Center));
                                     }
                                     ui.add_space(2.0 * zoom);
@@ -809,9 +923,12 @@ impl MarkdownViewerApp {
                                         lines,
                                         zoom,
                                         palette,
+                                        &active_query,
+                                        active_occurrence,
+                                        &mut match_counter,
                                         &mut copied_code,
                                     );
-                                    if is_active_block && scroll_to_match {
+                                    if (is_active_block && scroll_to_match) || scroll_to_block == Some(block_idx) {
                                         resp.scroll_to_me(Some(Align::Center));
                                     }
                                     ui.add_space(6.0 * zoom);
@@ -831,10 +948,11 @@ impl MarkdownViewerApp {
                                         zoom,
                                         palette,
                                         &active_query,
-                                        is_active_block,
+                                        active_occurrence,
+                                        &mut match_counter,
                                         &mut clicked_link,
                                     );
-                                    if is_active_block && scroll_to_match {
+                                    if (is_active_block && scroll_to_match) || scroll_to_block == Some(block_idx) {
                                         resp.scroll_to_me(Some(Align::Center));
                                     }
                                     ui.add_space(8.0 * zoom);
@@ -847,6 +965,10 @@ impl MarkdownViewerApp {
 
         if self.scroll_to_match {
             self.scroll_to_match = false;
+        }
+        // A-03 / FR-003: la ancla ya se consumió en el frame anterior.
+        if scroll_to_block.is_some() {
+            self.pending_scroll_to_block = None;
         }
         if copied_code {
             self.status_text = "Código copiado al portapapeles".to_string();
@@ -942,6 +1064,9 @@ fn render_code_block(
     lines: &[String],
     zoom: f32,
     palette: &ThemePalette,
+    active_query: &str,
+    active_occurrence: Option<usize>,
+    match_counter: &mut usize,
     copied_code: &mut bool,
 ) -> egui::Response {
     let code_text = lines.join("\n");
@@ -998,15 +1123,29 @@ fn render_code_block(
                     ScrollArea::horizontal()
                         .id_salt(("code_scroll", block_idx))
                         .show(ui, |ui| {
-                            ui.add(
-                                egui::Label::new(
-                                    RichText::new(&code_text)
-                                        .monospace()
-                                        .size(13.0 * zoom)
-                                        .color(palette.fg),
-                                )
-                                .extend(),
+                            // A-05 / FR-005: el código también pasa por
+                            // `append_text_with_search`, igual que el resto del
+                            // documento; `code_text` es idéntico a
+                            // `Block::searchable_text`, así que los contadores
+                            // de ocurrencia cuadran exactamente.
+                            let query_lower = active_query.trim().to_lowercase();
+                            let mut job = LayoutJob::default();
+                            let format = TextFormat {
+                                font_id: FontId::new(13.0 * zoom, FontFamily::Monospace),
+                                color: palette.fg,
+                                ..Default::default()
+                            };
+                            append_text_with_search(
+                                &mut job,
+                                &code_text,
+                                &format,
+                                false,
+                                &query_lower,
+                                active_occurrence,
+                                match_counter,
+                                palette,
                             );
+                            ui.add(egui::Label::new(job).extend());
                         });
                 });
         })
@@ -1023,7 +1162,8 @@ fn render_table_block(
     zoom: f32,
     palette: &ThemePalette,
     active_query: &str,
-    is_active_block: bool,
+    active_occurrence: Option<usize>,
+    match_counter: &mut usize,
     clicked_link: &mut Option<String>,
 ) -> egui::Response {
     let col_count = headers.len();
@@ -1090,7 +1230,8 @@ fn render_table_block(
                         true,
                         palette,
                         active_query,
-                        is_active_block,
+                        active_occurrence,
+                        match_counter,
                         clicked_link,
                     );
 
@@ -1128,7 +1269,8 @@ fn render_table_block(
                             !is_last_row,
                             palette,
                             active_query,
-                            is_active_block,
+                            active_occurrence,
+                            match_counter,
                             clicked_link,
                         );
                     }
@@ -1176,7 +1318,8 @@ fn render_table_row_cells(
     draw_bottom_border: bool,
     palette: &ThemePalette,
     active_query: &str,
-    is_active_block: bool,
+    active_occurrence: Option<usize>,
+    match_counter: &mut usize,
     clicked_link: &mut Option<String>,
 ) {
     let bg_shape_idx = ui.painter().add(Shape::Noop);
@@ -1216,7 +1359,8 @@ fn render_table_row_cells(
                                         is_header,
                                         palette,
                                         active_query,
-                                        is_active_block,
+                                        active_occurrence,
+                                        match_counter,
                                         clicked_link,
                                     );
                                 } else {
@@ -1274,7 +1418,8 @@ fn render_inline_content(
     force_bold: bool,
     palette: &ThemePalette,
     active_query: &str,
-    is_active_block: bool,
+    active_occurrence: Option<usize>,
+    match_counter: &mut usize,
     clicked_link: &mut Option<String>,
 ) -> egui::Response {
     let has_links = nodes
@@ -1288,7 +1433,8 @@ fn render_inline_content(
             force_bold,
             palette,
             active_query,
-            is_active_block,
+            active_occurrence,
+            match_counter,
         );
         return ui.add(egui::Label::new(job).wrap());
     }
@@ -1297,36 +1443,38 @@ fn render_inline_content(
         ui.spacing_mut().item_spacing.x = 0.0;
         for node in nodes {
             match node {
-                InlineNode::Link { label, target } => {
-                    let link_text = RichText::new(label)
-                        .size(font_size)
-                        .color(palette.link_fg)
-                        .underline();
-                    let link_text = if force_bold {
-                        link_text.strong()
-                    } else {
-                        link_text
-                    };
+                InlineNode::Link { target, .. } => {
+                    // A-05: la etiqueta del enlace se compone con el mismo
+                    // pipeline de resaltado que el resto del texto.
+                    let job = build_layout_job(
+                        std::slice::from_ref(node),
+                        font_size,
+                        force_bold,
+                        palette,
+                        active_query,
+                        active_occurrence,
+                        match_counter,
+                    );
                     let resp = ui
-                        .add(egui::Label::new(link_text).sense(Sense::click()))
+                        .add(egui::Label::new(job).sense(Sense::click()))
                         .on_hover_cursor(egui::CursorIcon::PointingHand)
                         .on_hover_text(target);
                     if resp.clicked() {
                         *clicked_link = Some(target.clone());
                     }
                 }
-                InlineNode::Image { alt, target } => {
-                    let display = if alt.is_empty() {
-                        "[img]".to_string()
-                    } else {
-                        format!("🖼 [{alt}]")
-                    };
-                    let img_text = RichText::new(display)
-                        .size(font_size)
-                        .color(palette.link_fg)
-                        .underline();
+                InlineNode::Image { target, .. } => {
+                    let job = build_layout_job(
+                        std::slice::from_ref(node),
+                        font_size,
+                        force_bold,
+                        palette,
+                        active_query,
+                        active_occurrence,
+                        match_counter,
+                    );
                     let resp = ui
-                        .add(egui::Label::new(img_text).sense(Sense::click()))
+                        .add(egui::Label::new(job).sense(Sense::click()))
                         .on_hover_cursor(egui::CursorIcon::PointingHand)
                         .on_hover_text(target);
                     if resp.clicked() {
@@ -1341,7 +1489,8 @@ fn render_inline_content(
                         force_bold,
                         palette,
                         active_query,
-                        is_active_block,
+                        active_occurrence,
+                        match_counter,
                     );
                     ui.add(egui::Label::new(job).wrap());
                 }
@@ -1357,7 +1506,8 @@ fn build_layout_job(
     force_bold: bool,
     palette: &ThemePalette,
     active_query: &str,
-    is_active_block: bool,
+    active_occurrence: Option<usize>,
+    match_counter: &mut usize,
 ) -> LayoutJob {
     let mut job = LayoutJob::default();
     let query_lower = active_query.trim().to_lowercase();
@@ -1369,7 +1519,10 @@ fn build_layout_job(
             ..Default::default()
         };
 
-        let text = match node {
+        // A-07: lo que se dibuja para una imagen es exactamente `visible_text()`:
+        // `🖼 [alt]`, o `🖼 [img]` cuando el alt está vacío.
+        let image_text;
+        let text: &str = match node {
             InlineNode::Text(s) => {
                 if force_bold {
                     format.color = palette.fg;
@@ -1403,7 +1556,12 @@ fn build_layout_job(
             InlineNode::Image { alt, .. } => {
                 format.color = palette.link_fg;
                 format.underline = Stroke::new(1.0, palette.link_fg);
-                alt.as_str()
+                image_text = if alt.is_empty() {
+                    "🖼 [img]".to_string()
+                } else {
+                    format!("🖼 [{alt}]")
+                };
+                image_text.as_str()
             }
         };
 
@@ -1414,7 +1572,8 @@ fn build_layout_job(
             &format,
             is_bold,
             &query_lower,
-            is_active_block,
+            active_occurrence,
+            match_counter,
             palette,
         );
     }
@@ -1428,13 +1587,16 @@ fn append_text_with_search(
     base_format: &TextFormat,
     is_bold: bool,
     query_lower: &str,
-    is_active_block: bool,
+    active_occurrence: Option<usize>,
+    match_counter: &mut usize,
     palette: &ThemePalette,
 ) {
     let apply_bold = |fmt: &mut TextFormat| {
-        if is_bold {
-            // En egui sin fuente bold separada, un ligero incremento de tamaño y trazo destaca la negrita
-            fmt.font_id.size *= 1.03;
+        if is_bold && fmt.font_id.family == FontFamily::Proportional {
+            // A-14 / FR-014: familia bold embebida en el binario en lugar del
+            // truco de `size *= 1.03`, que no cambiaba el trazo. El monoespaciado
+            // (código inline dentro de un encabezado) se conserva tal cual.
+            fmt.font_id.family = FontFamily::Name(BOLD_FONT_FAMILY.into());
         }
     };
 
@@ -1445,22 +1607,56 @@ fn append_text_with_search(
         return;
     }
 
-    let lower = text.to_lowercase();
-    let mut last = 0usize;
-    while let Some(rel) = lower[last..].find(query_lower) {
-        let start = last + rel;
-        let end = (start + query_lower.len()).min(text.len());
-        if start > last {
-            if let Some(before) = text.get(last..start) {
+    // A-01: mapear cada byte de la versión en minúsculas a su offset original
+    // para no cortar en mitad de un codepoint cuando `to_lowercase` cambia la
+    // longitud en bytes (p. ej. `İ` U+0130: 2 bytes → 3 bytes en minúsculas).
+    let mut lower = String::new();
+    let mut map: Vec<usize> = Vec::with_capacity(text.len());
+    for (orig_off, ch) in text.char_indices() {
+        for lc in ch.to_lowercase() {
+            let start = lower.len();
+            lower.push(lc);
+            for _ in start..lower.len() {
+                map.push(orig_off);
+            }
+        }
+    }
+
+    let mut l_pos = 0usize;
+    let mut o_pos = 0usize;
+    while let Some(rel) = lower[l_pos..].find(query_lower) {
+        let l_start = l_pos + rel;
+        let l_end = l_start + query_lower.len();
+        let o_start = map.get(l_start).copied().unwrap_or(text.len());
+        let o_end = if l_end > 0 {
+            map.get(l_end - 1)
+                .map(|&b| {
+                    b + text
+                        .get(b..)
+                        .and_then(|s| s.chars().next())
+                        .map(|c| c.len_utf8())
+                        .unwrap_or(0)
+                })
+                .unwrap_or(text.len())
+        } else {
+            o_start
+        };
+
+        if o_start > o_pos {
+            if let Some(before) = text.get(o_pos..o_start) {
                 let mut fmt = base_format.clone();
                 apply_bold(&mut fmt);
                 job.append(before, 0.0, fmt);
             }
         }
-        if let Some(matched) = text.get(start..end) {
+        if let Some(matched) = text.get(o_start..o_end) {
+            // A-06: sólo la ocurrencia globalmente seleccionada se pinta como
+            // activa; el resto de coincidencias del bloque van en amarillo.
+            let is_current = active_occurrence == Some(*match_counter);
+            *match_counter += 1;
             let mut match_fmt = base_format.clone();
             apply_bold(&mut match_fmt);
-            match_fmt.background = if is_active_block {
+            match_fmt.background = if is_current {
                 palette.search_current_bg
             } else {
                 palette.search_bg
@@ -1468,15 +1664,108 @@ fn append_text_with_search(
             match_fmt.color = palette.search_fg;
             job.append(matched, 0.0, match_fmt);
         }
-        last = end;
+        o_pos = o_end;
+        l_pos = l_end;
     }
 
-    if last < text.len() {
-        if let Some(tail) = text.get(last..) {
+    if o_pos < text.len() {
+        if let Some(tail) = text.get(o_pos..) {
             let mut fmt = base_format.clone();
             apply_bold(&mut fmt);
             job.append(tail, 0.0, fmt);
         }
+    }
+}
+
+/// Descodifica UTF-16LE/BE ya separado de su BOM (A-04 / FR-004).
+fn decode_utf16(bytes: &[u8], little_endian: bool) -> String {
+    let units: Vec<u16> = bytes
+        .chunks_exact(2)
+        .map(|c| {
+            if little_endian {
+                u16::from_le_bytes([c[0], c[1]])
+            } else {
+                u16::from_be_bytes([c[0], c[1]])
+            }
+        })
+        .collect();
+    String::from_utf16(&units).unwrap_or_else(|_| String::from_utf16_lossy(&units))
+}
+
+/// Recorre el buffer contando secuencias multibyte UTF-8 válidas y si aparece
+/// algún byte de control C1 (`0x80..=0x9F`), que en un texto Latin-1 real casi
+/// nunca se usa y en UTF-8 señala continuaciones sueltas (A-04 / FR-004).
+fn scan_utf8(bytes: &[u8]) -> (usize, bool) {
+    let mut valid_multibyte = 0usize;
+    let mut has_c1 = false;
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if (0x80..=0x9F).contains(&b) {
+            has_c1 = true;
+        }
+        if b < 0x80 {
+            i += 1;
+            continue;
+        }
+        let need = match b {
+            0xC2..=0xDF => 2,
+            0xE0..=0xEF => 3,
+            0xF0..=0xF4 => 4,
+            _ => 0,
+        };
+        if need == 0 {
+            i += 1;
+            continue;
+        }
+        if i + need <= bytes.len() && std::str::from_utf8(&bytes[i..i + need]).is_ok() {
+            valid_multibyte += 1;
+            i += need;
+        } else {
+            i += 1;
+        }
+    }
+    (valid_multibyte, has_c1)
+}
+
+/// Construye el índice `slug → índice de bloque` de los encabezados de un
+/// documento ya parseado (A-03 / FR-003). Función libre para poder testearla
+/// sin crear una ventana de `eframe`.
+fn build_heading_anchors(blocks: &[Block]) -> Vec<(String, usize)> {
+    blocks
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, block)| match block {
+            Block::Heading { inline, .. } => {
+                Some((slugify(&inline_visible_text(inline)), idx))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// Decodifica los bytes de un archivo detectando la codificación, en el orden
+/// fijado por `D-02` (A-04 / FR-004): BOM UTF-16LE/BE → UTF-8 válido →
+/// heurística que distingue Latin-1 histórico de UTF-8 con bytes sueltos.
+pub fn decode_file_bytes(bytes: &[u8]) -> String {
+    if bytes.starts_with(&[0xFF, 0xFE]) {
+        return decode_utf16(&bytes[2..], true);
+    }
+    if bytes.starts_with(&[0xFE, 0xFF]) {
+        return decode_utf16(&bytes[2..], false);
+    }
+    if let Ok(text) = std::str::from_utf8(bytes) {
+        return text.to_string();
+    }
+    let (valid_multibyte, has_c1) = scan_utf8(bytes);
+    if valid_multibyte == 0 && !has_c1 {
+        // Sin ninguna secuencia multibyte y sin controles C1: texto histórico
+        // ISO-8859-1 / Windows-1252 (`Canci\xf3n` → `Canción`).
+        bytes.iter().map(|&b| b as char).collect()
+    } else {
+        // UTF-8 dañado: conserva las tildes válidas y sustituye sólo el byte
+        // suelto por U+FFFD (`Canción\xff` → `Canción�`).
+        String::from_utf8_lossy(bytes).into_owned()
     }
 }
 
@@ -1535,8 +1824,6 @@ impl eframe::App for MarkdownViewerApp {
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE.fill(palette.bg))
             .show(ctx, |ui| {
-                // Ocultar el borde de foco innecesario en botones de selección
-                let _ = StrokeKind::Inside;
                 self.render_document(ctx, ui, &palette);
             });
 
@@ -1547,6 +1834,7 @@ impl eframe::App for MarkdownViewerApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::parser::parse_inline;
 
     #[test]
     fn test_embedded_icon_loads_valid_rgba() {
@@ -1561,5 +1849,258 @@ mod tests {
         assert_eq!(MAX_TABLE_ROWS, 500);
         assert!(MAX_FILE_BYTES > 1_000_000);
         assert_eq!(MAX_SEARCH_MATCHES, 2000);
+    }
+
+    #[test]
+    fn test_decode_file_bytes_bom_utf16() {
+        // A-04 / FR-004: BOM UTF-16LE → UTF-8 correcto.
+        let mut le = vec![0xFF, 0xFE];
+        for unit in "Canción".encode_utf16() {
+            le.extend_from_slice(&unit.to_le_bytes());
+        }
+        assert_eq!(decode_file_bytes(&le), "Canción");
+
+        let mut be = vec![0xFE, 0xFF];
+        for unit in "Canción".encode_utf16() {
+            be.extend_from_slice(&unit.to_be_bytes());
+        }
+        assert_eq!(decode_file_bytes(&be), "Canción");
+    }
+
+    #[test]
+    fn test_decode_file_bytes_valid_utf8_is_untouched() {
+        // A-04 / FR-004: el UTF-8 válido jamás se reinterpreta como Latin-1.
+        assert_eq!(decode_file_bytes("Canción".as_bytes()), "Canción");
+    }
+
+    #[test]
+    fn test_decode_file_bytes_legacy_latin1() {
+        // A-04 / FR-004: Latin-1 histórico sin BOM (`Canción` en ISO-8859-1).
+        assert_eq!(decode_file_bytes(b"Canci\xf3n"), "Canción");
+    }
+
+    #[test]
+    fn test_decode_file_bytes_broken_utf8_keeps_valid_accents() {
+        // A-04 / FR-004: UTF-8 dañado → U+FFFD sólo en el byte suelto.
+        let mut bytes = "Canción".as_bytes().to_vec();
+        bytes.push(0xFF);
+        assert_eq!(decode_file_bytes(&bytes), "Canción\u{FFFD}");
+    }
+
+    #[test]
+    fn test_decode_file_bytes_quickstart_fixtures() {
+        // A-04 / FR-004: las mismas secuencias que quickstart.md §4 genera
+        // con `printf`, decodificadas en el orden D-02.
+        let utf16le = [0xFF, 0xFE, 0x23, 0x00, 0x20, 0x00];
+        assert_eq!(decode_file_bytes(&utf16le), "# ");
+
+        let utf16be = [0xFE, 0xFF, 0x00, 0x23, 0x00, 0x20];
+        assert_eq!(decode_file_bytes(&utf16be), "# ");
+
+        assert_eq!(decode_file_bytes(b"Canci\xc3\xb3n\xff"), "Canción\u{FFFD}");
+        assert_eq!(decode_file_bytes(b"Canci\xf3n"), "Canción");
+    }
+
+    #[test]
+    fn test_heading_anchors_map_slugs_to_block_indices() {
+        // A-03 / FR-003: cada encabezado aporta su slug GFM.
+        let blocks = parse_markdown("# Instalación rápida\n\ntexto\n\n## Uso\n");
+        let anchors = build_heading_anchors(&blocks);
+        assert_eq!(anchors.len(), 2);
+        assert_eq!(anchors[0], ("instalación-rápida".to_string(), 0));
+        // Los separadores en blanco generan bloques propios, por eso el índice
+        // del segundo encabezado no es consecutivo.
+        assert_eq!(anchors[1].0, "uso");
+        assert!(anchors[1].1 > anchors[0].1);
+    }
+
+    #[test]
+    fn test_anchor_lookup_is_case_insensitive() {
+        // A-03 / FR-003: `#Uso` y `#uso` resuelven al mismo encabezado.
+        let blocks = parse_markdown("# Uso\n");
+        let anchors = build_heading_anchors(&blocks);
+        assert!(anchors.iter().any(|(slug, idx)| slug == "uso" && *idx == 0));
+    }
+
+    /// Concatena el texto de un `LayoutJob` recorriendo sus fragmentos.
+    fn job_text(job: &LayoutJob) -> String {
+        job.sections
+            .iter()
+            .map(|s| job.text[s.byte_range.clone()].to_string())
+            .collect()
+    }
+
+    #[test]
+    fn test_append_text_with_search_handles_expanding_lowercase() {
+        // A-01 / FR-001: `İ` (U+0130, 2 bytes) pasa a 3 bytes en minúsculas;
+        // el mapeo byte→offset evita cortar un codepoint al marcar.
+        let palette = ThemePalette::light();
+        let fmt = TextFormat::default();
+        let mut job = LayoutJob::default();
+        let mut counter = 0usize;
+        append_text_with_search(
+            &mut job,
+            "İstanbul ve ist",
+            &fmt,
+            false,
+            &"İstanbul".to_lowercase(),
+            None,
+            &mut counter,
+            &palette,
+        );
+        assert_eq!(counter, 1);
+        assert_eq!(job_text(&job), "İstanbul ve ist");
+        // El fragmento marcado es exactamente el match original, sin cortes.
+        let highlighted: Vec<&str> = job
+            .sections
+            .iter()
+            .filter(|s| s.format.background == palette.search_bg)
+            .map(|s| &job.text[s.byte_range.clone()])
+            .collect();
+        assert_eq!(highlighted, vec!["İstanbul"]);
+    }
+
+    #[test]
+    fn test_only_active_occurrence_is_painted_current() {
+        // A-06 / FR-006: tres coincidencias, sólo la nº 1 va en `search_current_bg`.
+        let palette = ThemePalette::light();
+        let fmt = TextFormat::default();
+        let mut job = LayoutJob::default();
+        let mut counter = 0usize;
+        append_text_with_search(
+            &mut job,
+            "aa bb aa cc aa",
+            &fmt,
+            false,
+            "aa",
+            Some(1),
+            &mut counter,
+            &palette,
+        );
+        assert_eq!(counter, 3);
+        let current: Vec<&str> = job
+            .sections
+            .iter()
+            .filter(|s| s.format.background == palette.search_current_bg)
+            .map(|s| &job.text[s.byte_range.clone()])
+            .collect();
+        assert_eq!(current, vec!["aa"], "sólo la ocurrencia activa");
+        let yellow = job
+            .sections
+            .iter()
+            .filter(|s| s.format.background == palette.search_bg)
+            .count();
+        assert_eq!(yellow, 2);
+        assert_eq!(job_text(&job), "aa bb aa cc aa");
+    }
+
+    #[test]
+    fn test_append_text_without_query_keeps_text_intact() {
+        let palette = ThemePalette::light();
+        let fmt = TextFormat::default();
+        let mut job = LayoutJob::default();
+        let mut counter = 0usize;
+        append_text_with_search(
+            &mut job,
+            "sin resaltar",
+            &fmt,
+            false,
+            "",
+            None,
+            &mut counter,
+            &palette,
+        );
+        assert_eq!(counter, 0);
+        assert_eq!(job_text(&job), "sin resaltar");
+    }
+
+    /// Secciones cuyo fondo coincide exactamente con `bg`.
+    fn sections_with_bg<'a>(job: &'a LayoutJob, bg: Color32) -> Vec<&'a str> {
+        job.sections
+            .iter()
+            .filter(|s| s.format.background == bg)
+            .map(|s| &job.text[s.byte_range.clone()])
+            .collect()
+    }
+
+    #[test]
+    fn test_link_and_image_alt_are_searchable_and_highlighted() {
+        // A-05 / FR-005: las etiquetas de enlace y el alt de imagen pasan por
+        // `append_text_with_search`, igual que el resto del texto.
+        let palette = ThemePalette::light();
+        let nodes = parse_inline("Lee [el manual](guia.md) y ![diagrama](d.png)");
+        let mut counter = 0usize;
+        let job = build_layout_job(
+            &nodes,
+            14.5,
+            false,
+            &palette,
+            "manual",
+            Some(0),
+            &mut counter,
+        );
+        assert_eq!(counter, 1);
+        assert_eq!(job_text(&job), "Lee el manual y 🖼 [diagrama]");
+        assert_eq!(sections_with_bg(&job, palette.search_current_bg), vec!["manual"]);
+
+        // La búsqueda también ve el alt de la imagen.
+        let mut counter = 0usize;
+        let job = build_layout_job(
+            &nodes,
+            14.5,
+            false,
+            &palette,
+            "diagrama",
+            Some(0),
+            &mut counter,
+        );
+        assert_eq!(counter, 1);
+        assert_eq!(
+            sections_with_bg(&job, palette.search_current_bg),
+            vec!["diagrama"]
+        );
+    }
+
+    #[test]
+    fn test_inline_code_is_searchable() {
+        // A-05 / FR-005: el código inline también se resalta.
+        let palette = ThemePalette::light();
+        let nodes = parse_inline("usa `cargo test` aquí");
+        let mut counter = 0usize;
+        let job = build_layout_job(
+            &nodes,
+            14.5,
+            false,
+            &palette,
+            "cargo",
+            Some(0),
+            &mut counter,
+        );
+        assert_eq!(counter, 1);
+        assert_eq!(sections_with_bg(&job, palette.search_current_bg), vec!["cargo"]);
+    }
+
+    #[test]
+    fn test_heading_uses_bold_font_family() {
+        // A-14 / FR-014: los encabezados (force_bold) usan la familia embebida.
+        let palette = ThemePalette::light();
+        let nodes = vec![InlineNode::Text("Título".into())];
+        let mut counter = 0usize;
+        let job = build_layout_job(&nodes, 25.0, true, &palette, "", None, &mut counter);
+        assert!(job.sections.iter().all(|s| {
+            s.format.font_id.family == FontFamily::Name(BOLD_FONT_FAMILY.into())
+        }));
+        assert_eq!(job_text(&job), "Título");
+    }
+
+    #[test]
+    fn test_bold_inline_node_uses_bold_font_family() {
+        let palette = ThemePalette::light();
+        let nodes = parse_inline("**importante**");
+        let mut counter = 0usize;
+        let job = build_layout_job(&nodes, 14.5, false, &palette, "", None, &mut counter);
+        assert!(job.sections.iter().all(|s| {
+            s.format.font_id.family == FontFamily::Name(BOLD_FONT_FAMILY.into())
+        }));
     }
 }

@@ -10,6 +10,94 @@ and this project adheres to [Semantic Versioning][semver].
 
 ## [Unreleased]
 
+## [0.6.1] - 2026-12-02
+
+Segunda entrega de la fase de **mantenimiento** (spec `006-modernization-corrections`).
+Corrige las anomalías **A-01 a A-20** y **A-27** del registro de reconocimiento,
+más el hallazgo **A-28** detectado al instalar. Sin cambios de API pública ni
+nuevas dependencias: `Cargo.toml` **pierde** `egui_extras` y gana `rust-version = "1.80"`.
+
+### Fixed
+
+- **Búsqueda `Ctrl+F` con caracteres multibyte** (A-01): el mapeo byte-minúscula →
+  offset original evita cortar codepoints cuando `.to_lowercase()` cambia la
+  longitud en bytes (`İ` U+0130: 2 B → 3 B). Antes podía panicar o resaltar a medias.
+- **Panic del parser con sangrías Unicode** (A-02): la indentación se cuenta en
+  columnas de forma byte-segura (`indent_columns`); un espacio `\u{00A0}` ya no
+  se usa como índice de bytes.
+- **Enlaces con ancla** (A-03): `archivo.md#seccion` y `#titulo` abren y desplazan
+  el scroll al encabezado correspondiente (slugs GFM). Un ancla inexistente ya no
+  muestra modal de error: se queda arriba.
+- **Apertura de archivos con codificación heredada** (A-04): detección en orden
+  BOM UTF-16LE/BE → UTF-8 válido → heurística Latin-1 / `from_utf8_lossy`. Un byte
+  suelto ya no degrada todo el archivo a Latin-1 y los UTF-16 se abren legibles.
+- **Resaltado de búsqueda incompleto** (A-05): las etiquetas de enlace, el `alt`
+  de imagen, el código en línea y los bloques de código pasan por
+  `append_text_with_search`; todo lo contado se pinta.
+- **Ocupación de naranja** (A-06): sólo la ocurrencia *activa* usa
+  `search_current_bg`; el resto del bloque queda en amarillo (`match_in_block`
+  se lee de verdad, con contador compartido entre nodos y celdas).
+- **`![](url)` con `alt` vacío** (A-07): ahora es válido y renderiza `🖼 [img]`,
+  idéntico a lo que declara `visible_text()`.
+- **Índice de búsqueda de tablas** (A-08): no indexa el lenguaje del fence, ni las
+  filas ocultas tras `MAX_TABLE_ROWS`, ni el separador sintético `" | "`.
+- **Subtareas anidadas** (A-09): `Block::Task` lleva `level` y el margen izquierdo
+  escala con el zoom; ya no pierden su jerarquía.
+- **Tablas falsas** (A-10): se exige la línea separadora GFM `|---|` y se conservan
+  las celdas vacías de la cabecera (`col_count` lo fija la cabecera).
+- **Tabuladores** (A-11): eliminada la expansión global `\t` → 4 espacios; el `\t`
+  queda intacto en los bloques de código (al copiar) y cuenta como 1 nivel en listas.
+- **Cursiva accidental en `snake_case`** (A-12): `_`/`__` sólo abren énfasis en
+  frontera no alfanumérica; `mi_variable_larga` es texto literal. El cierre de
+  fence de código exige ahora la línea exacta ` ``` `.
+- **Margen de encabezados** (A-13): `top_space` se aplica siempre; una línea en
+  blanco previa lo añade en lugar de sustituirlo.
+- **Citas multilínea** (A-27): las líneas `>` consecutivas se agrupan en un único
+  `Block::Quote` continuo y `>>` se anida sin caracteres `>` literales.
+
+### Added
+
+- **Negrita real** (A-14): fuente **Open Sans Bold** embebida en el binario
+  (`resources/lightmd-bold.ttf`, licencia SIL OFL 1.1 en
+  `resources/lightmd-bold-OFL.txt`) y registrada una sola vez en `egui`. Es un
+  recurso, no una dependencia. Sustituye al antiguo truco `size *= 1.03`, que no
+  cambiaba el trazo.
+- **Desinstalador para Windows** (`scripts/uninstall_windows.ps1`, A-17): elimina
+  `%LOCALAPPDATA%\lightmd`, el acceso directo del Menú de inicio y la clave
+  `HKCU:\Software\Classes\LightMD.Markdown`; la asociación de `.md` sólo se
+  retira si sigue apuntando a LightMD.
+- **Aviso de archivos extra en la CLI** (A-18): `lightmd a.md b.md` abre el
+  primero y avisa en `stderr` (`solo se admite un archivo a la vez`) sin cambiar
+  el código de salida.
+- **Enlace en el `PATH`** (A-28 / FR-022): `scripts/install_linux.sh` garantiza que
+  `~/.local/bin/lightmd` es un symlink al binario Rust instalado, sustituyendo el
+  launcher Python heredado de la v0.5.0 que quedó roto tras borrar el `venv`.
+  `scripts/uninstall_linux.sh` lo retira sólo si es nuestro.
+- Tests nuevos: `slugify`, anclas, codificación, ocurrencia activa, fuente bold,
+  fixture completo de quickstart y el CLI de archivos extra (**39 + 4 tests**).
+
+### Changed
+
+- **Instalador de Linux** (A-16): `resources/lightmd.desktop` es la plantilla única
+  (`Name=LightMD Viewer`, `Categories=Office;Utility;Viewer;`, `StartupNotify=true`)
+  y el script la instancia con `sed` en lugar de un heredoc divergente; el `venv`
+  heredado se borra **después** de una compilación exitosa; el icono se instala
+  ahora en **256×256** real (`resources/lightmd.png` redimensionado, antes
+  `1254×1254` en una ruta que decía 256x256).
+- **Rendimiento** (A-15): el documento se itera por referencia (sin
+  `self.blocks.clone()` por fotograma), el PNG del icono se decodifica **una sola
+  vez** por proceso (`OnceLock`, antes dos veces de `1254×1254`) y la lógica de
+  zoom/`file_name` queda centralizada.
+- **Higiene de build** (A-19, A-20): eliminada la expresión muerta
+  `let _ = StrokeKind::Inside;`, retirada la dependencia sin uso `egui_extras`,
+  declarado `rust-version = "1.80"` y limpiados los patrones Python de `.gitignore`.
+
+### Notes
+
+- Anomalías protegidas **A-21 a A-26** fuera de alcance, tal como fija la spec.
+- Registro de anomalías actualizado en el repositorio privado de especificaciones
+  (secciones 4 y 5, *append-only*).
+
 ## [0.6.0] - 2026-11-28
 
 ### Changed
