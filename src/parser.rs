@@ -12,8 +12,16 @@ pub enum InlineNode {
     Italic(String),
     Strikethrough(String),
     Code(String),
-    Link { label: String, target: String },
-    Image { alt: String, target: String },
+    Link {
+        label: String,
+        target: String,
+        title: Option<String>,
+    },
+    Image {
+        alt: String,
+        target: String,
+        title: Option<String>,
+    },
 }
 
 impl InlineNode {
@@ -170,7 +178,10 @@ fn find_underscore_delim<'a>(text: &'a str, open_at: usize, delim: &str) -> Opti
     }
     let mut pos = open_at + delim.len();
     while pos < text.len() {
-        if text[pos..].starts_with(delim) && underscore_can_close(text, pos + delim.len(), delim) {
+        if !is_escaped(text, pos)
+            && text[pos..].starts_with(delim)
+            && underscore_can_close(text, pos + delim.len(), delim)
+        {
             let content = &text[open_at + delim.len()..pos];
             if !content.is_empty() {
                 return Some((content, pos + delim.len()));
@@ -209,6 +220,80 @@ fn indent_columns(line: &str) -> (usize, usize) {
     (byte_off, columns)
 }
 
+/// FR-001 / CommonMark §2.4: desescapa `\` + puntuación ASCII.
+///
+/// Sólo los 32 caracteres de puntuación ASCII pierden la barra invertida; `\a`,
+/// `\ ` y una `\` final se conservan literales. Los bloques y el código en
+/// línea **no** pasan por aquí (los escapes no aplican dentro de código).
+pub fn unescape_ascii_punct(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '\\' {
+            if let Some(&next) = chars.peek() {
+                if next.is_ascii_punctuation() {
+                    out.push(next);
+                    chars.next();
+                    continue;
+                }
+            }
+        }
+        out.push(ch);
+    }
+    out
+}
+
+/// FR-002: índice de un carácter no escapado a partir de `from`.
+fn find_unescaped(s: &str, from: usize, needle: char) -> Option<usize> {
+    let mut escaped = false;
+    for (off, ch) in s[from..].char_indices() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        if ch == '\\' {
+            escaped = true;
+            continue;
+        }
+        if ch == needle {
+            return Some(from + off);
+        }
+    }
+    None
+}
+
+/// FR-001: índice de una secuencia no escapada (cierre de delimitadores inline).
+fn find_unescaped_seq(s: &str, needle: &str) -> Option<usize> {
+    let mut escaped = false;
+    for (off, ch) in s.char_indices() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        if ch == '\\' {
+            escaped = true;
+            continue;
+        }
+        if s[off..].starts_with(needle) {
+            return Some(off);
+        }
+    }
+    None
+}
+
+/// `true` si el carácter en `at` va precedido por un número impar de `\`.
+fn is_escaped(s: &str, at: usize) -> bool {
+    let mut backslashes = 0usize;
+    for ch in s[..at].chars().rev() {
+        if ch == '\\' {
+            backslashes += 1;
+        } else {
+            break;
+        }
+    }
+    backslashes % 2 == 1
+}
+
 /// Parsea tokens inline de Markdown: `` `code` ``, `~~strike~~`, `**bold**`, `__bold__`,
 /// `*italic*`, `_italic_`, `![alt](url)` y `[label](url)`.
 pub fn parse_inline(text: &str) -> Vec<InlineNode> {
@@ -230,6 +315,20 @@ pub fn parse_inline(text: &str) -> Vec<InlineNode> {
     while i < bytes.len() {
         let rest = &text[i..];
 
+        // 0. Escape: `\` + puntuación ASCII (FR-001). Se evalúa antes que los
+        // delimitadores para que `\*`, `\_`, `\`` o `\[` no abran formato.
+        if rest.starts_with('\\') {
+            let mut chars = rest.chars();
+            chars.next();
+            if let Some(next) = chars.next() {
+                if next.is_ascii_punctuation() {
+                    literal.push(next);
+                    i += 1 + next.len_utf8();
+                    continue;
+                }
+            }
+        }
+
         // 1. Inline code: `...`
         if rest.starts_with('`') {
             if let Some(end) = rest[1..].find('`') {
@@ -244,10 +343,12 @@ pub fn parse_inline(text: &str) -> Vec<InlineNode> {
 
         // 2. Strikethrough: ~~...~~
         if rest.starts_with("~~") {
-            if let Some(end) = rest[2..].find("~~") {
+            if let Some(end) = find_unescaped_seq(&rest[2..], "~~") {
                 if end > 0 {
                     flush_literal(&mut literal, &mut nodes);
-                    nodes.push(InlineNode::Strikethrough(rest[2..2 + end].to_string()));
+                    nodes.push(InlineNode::Strikethrough(unescape_ascii_punct(
+                        &rest[2..2 + end],
+                    )));
                     i += 4 + end;
                     continue;
                 }
@@ -257,10 +358,10 @@ pub fn parse_inline(text: &str) -> Vec<InlineNode> {
         // 3. Bold: **...** or __...__
         if rest.starts_with("**") || rest.starts_with("__") {
             if rest.starts_with("**") {
-                if let Some(end) = rest[2..].find("**") {
-                    if end > 0 && !rest[2..2 + end].contains('*') {
+                if let Some(end) = find_unescaped_seq(&rest[2..], "**") {
+                    if end > 0 && find_unescaped(&rest[2..2 + end], 0, '*').is_none() {
                         flush_literal(&mut literal, &mut nodes);
-                        nodes.push(InlineNode::Bold(rest[2..2 + end].to_string()));
+                        nodes.push(InlineNode::Bold(unescape_ascii_punct(&rest[2..2 + end])));
                         i += 4 + end;
                         continue;
                     }
@@ -268,7 +369,7 @@ pub fn parse_inline(text: &str) -> Vec<InlineNode> {
             } else if let Some((content, next_i)) = find_underscore_delim(text, i, "__") {
                 // A-12 / FR-012: `__` sólo abre negrita en frontera no alfanumérica.
                 flush_literal(&mut literal, &mut nodes);
-                nodes.push(InlineNode::Bold(content.to_string()));
+                nodes.push(InlineNode::Bold(unescape_ascii_punct(content)));
                 i = next_i;
                 continue;
             }
@@ -277,10 +378,10 @@ pub fn parse_inline(text: &str) -> Vec<InlineNode> {
         // 4. Italic: *...* or _..._
         if rest.starts_with('*') || rest.starts_with('_') {
             if rest.starts_with('*') {
-                if let Some(end) = rest[1..].find('*') {
+                if let Some(end) = find_unescaped_seq(&rest[1..], "*") {
                     if end > 0 {
                         flush_literal(&mut literal, &mut nodes);
-                        nodes.push(InlineNode::Italic(rest[1..1 + end].to_string()));
+                        nodes.push(InlineNode::Italic(unescape_ascii_punct(&rest[1..1 + end])));
                         i += 2 + end;
                         continue;
                     }
@@ -288,27 +389,35 @@ pub fn parse_inline(text: &str) -> Vec<InlineNode> {
             } else if let Some((content, next_i)) = find_underscore_delim(text, i, "_") {
                 // A-12 / FR-012: `_` no abre cursiva dentro de una palabra.
                 flush_literal(&mut literal, &mut nodes);
-                nodes.push(InlineNode::Italic(content.to_string()));
+                nodes.push(InlineNode::Italic(unescape_ascii_punct(content)));
                 i = next_i;
                 continue;
             }
         }
 
-        // 5. Image: ![alt](target) — el alt puede quedar vacío: ![](url) (A-07)
+        // 5. Image: ![alt](target "title") — el alt puede quedar vacío: ![](url) (A-07)
         if rest.starts_with("![") {
-            if let Some((alt, target, consumed)) = parse_bracket_paren(&rest[1..], true) {
+            if let Some((alt, target, title, consumed)) = parse_bracket_paren(&rest[1..], true) {
                 flush_literal(&mut literal, &mut nodes);
-                nodes.push(InlineNode::Image { alt, target });
+                nodes.push(InlineNode::Image {
+                    alt,
+                    target,
+                    title,
+                });
                 i += 1 + consumed;
                 continue;
             }
         }
 
-        // 6. Link: [label](target)
+        // 6. Link: [label](target "title")
         if rest.starts_with('[') {
-            if let Some((label, target, consumed)) = parse_bracket_paren(rest, false) {
+            if let Some((label, target, title, consumed)) = parse_bracket_paren(rest, false) {
                 flush_literal(&mut literal, &mut nodes);
-                nodes.push(InlineNode::Link { label, target });
+                nodes.push(InlineNode::Link {
+                    label,
+                    target,
+                    title,
+                });
                 i += consumed;
                 continue;
             }
@@ -323,31 +432,187 @@ pub fn parse_inline(text: &str) -> Vec<InlineNode> {
     nodes
 }
 
-fn parse_bracket_paren(s: &str, allow_empty_label: bool) -> Option<(String, String, usize)> {
+/// FR-005 / FR-006: escáner de `[label](destino "título")`.
+///
+/// Acepta destinos `<...>` con espacios internos, paréntesis balanceados en el
+/// destino y títulos entre `"..."`, `'...'` o `(...)`. Devuelve
+/// `(label, target, title, bytes_consumidos)`.
+fn parse_bracket_paren(
+    s: &str,
+    allow_empty_label: bool,
+) -> Option<(String, String, Option<String>, usize)> {
     if !s.starts_with('[') {
         return None;
     }
-    let close_bracket = s[1..].find(']')? + 1;
+    let close_bracket = find_unescaped(s, 1, ']')?;
     // `allow_empty_label` sólo lo piden las imágenes: `![](url)` es GFM válido
     // (A-07); los enlaces vacíos `[](url)` siguen rechazándose como antes.
     if close_bracket == 1 && !allow_empty_label {
         return None;
     }
     let label = &s[1..close_bracket];
-    if label.contains('[') {
+    if find_unescaped(label, 0, '[').is_some() {
         return None;
     }
     let after_bracket = &s[close_bracket + 1..];
     if !after_bracket.starts_with('(') {
         return None;
     }
-    let close_paren = after_bracket[1..].find(')')? + 1;
-    if close_paren <= 1 {
+    let (target, title, consumed_inner) = parse_destination_title(&after_bracket[1..])?;
+    let total_len = close_bracket + 2 + consumed_inner;
+    Some((
+        unescape_ascii_punct(label),
+        target,
+        title,
+        total_len,
+    ))
+}
+
+/// Parsea `destino [título])` dentro de un enlace/imagen. `consumed` incluye el
+/// paréntesis de cierre final.
+fn parse_destination_title(inner: &str) -> Option<(String, Option<String>, usize)> {
+    let bytes = inner.as_bytes();
+    let mut pos = 0usize;
+    while pos < bytes.len() && (bytes[pos] == b' ' || bytes[pos] == b'\t') {
+        pos += 1;
+    }
+    if pos >= bytes.len() {
         return None;
     }
-    let target = &after_bracket[1..close_paren];
-    let total_len = close_bracket + 1 + close_paren + 1;
-    Some((label.to_string(), target.to_string(), total_len))
+
+    let target: String;
+    if bytes[pos] == b'<' {
+        let close = find_unescaped(inner, pos + 1, '>')?;
+        let raw = &inner[pos + 1..close];
+        if raw.contains('<') || raw.contains('\n') || raw.contains('\r') {
+            return None;
+        }
+        target = unescape_ascii_punct(raw);
+        pos = close + 1;
+    } else {
+        let start = pos;
+        let mut depth = 0usize;
+        let mut end = None;
+        while pos < bytes.len() {
+            match bytes[pos] {
+                b'\\' => {
+                    pos += 1;
+                    if pos < bytes.len() {
+                        pos += 1;
+                    }
+                }
+                b'(' => {
+                    depth += 1;
+                    pos += 1;
+                }
+                b')' if depth == 0 => {
+                    end = Some(pos);
+                    break;
+                }
+                b')' => {
+                    depth -= 1;
+                    pos += 1;
+                }
+                b' ' | b'\t' if depth == 0 => {
+                    end = Some(pos);
+                    break;
+                }
+                _ => pos += 1,
+            }
+        }
+        let end = end?;
+        if end == start {
+            return None;
+        }
+        target = unescape_ascii_punct(&inner[start..end]);
+        pos = end;
+    }
+
+    while pos < bytes.len() && (bytes[pos] == b' ' || bytes[pos] == b'\t') {
+        pos += 1;
+    }
+    if pos >= bytes.len() {
+        return None;
+    }
+
+    match bytes[pos] {
+        b')' => Some((target, None, pos + 1)),
+        quote @ (b'"' | b'\'') => {
+            let close = find_unescaped(inner, pos + 1, quote as char)?;
+            let title = unescape_ascii_punct(&inner[pos + 1..close]);
+            pos = close + 1;
+            while pos < bytes.len() && (bytes[pos] == b' ' || bytes[pos] == b'\t') {
+                pos += 1;
+            }
+            if pos < bytes.len() && bytes[pos] == b')' {
+                Some((target, Some(title), pos + 1))
+            } else {
+                None
+            }
+        }
+        b'(' => {
+            let close = find_unescaped(inner, pos + 1, ')')?;
+            let title = unescape_ascii_punct(&inner[pos + 1..close]);
+            pos = close + 1;
+            while pos < bytes.len() && (bytes[pos] == b' ' || bytes[pos] == b'\t') {
+                pos += 1;
+            }
+            if pos < bytes.len() && bytes[pos] == b')' {
+                Some((target, Some(title), pos + 1))
+            } else {
+                None
+            }
+        }
+        _ => None,
+    }
+}
+
+/// FR-003: apertura de cerca de código con `` ` `` o `~` (>= 3).
+///
+/// La cadena de información se recorta; si el marcador es un acento grave, no
+/// puede contener acentos graves (`` ```texto``` `` no abre un bloque).
+fn parse_fence_open(line: &str) -> Option<(char, usize, String)> {
+    let trimmed = line.trim();
+    let marker = trimmed.chars().next()?;
+    if marker != '`' && marker != '~' {
+        return None;
+    }
+    let len = trimmed.chars().take_while(|&c| c == marker).count();
+    if len < 3 {
+        return None;
+    }
+    let language = trimmed[len..].trim().to_string();
+    if marker == '`' && language.contains('`') {
+        return None;
+    }
+    Some((marker, len, language))
+}
+
+/// FR-003 / A-12: una cerca cierra sólo con el mismo marcador, longitud
+/// `>= open_len` y sin ningún texto adicional tras los delimitadores.
+fn is_fence_close(line: &str, marker: char, open_len: usize) -> bool {
+    let trimmed = line.trim();
+    let count = trimmed.chars().take_while(|&c| c == marker).count();
+    count >= open_len && count == trimmed.chars().count()
+}
+
+/// FR-004: subrayado Setext (`===` → H1, `---` → H2) con indentación <= 3.
+fn parse_setext_underline(line: &str) -> Option<u8> {
+    let (_, columns) = indent_columns(line);
+    if columns > 3 {
+        return None;
+    }
+    let trimmed = line.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if trimmed.chars().all(|c| c == '=') {
+        Some(1)
+    } else if trimmed.chars().all(|c| c == '-') {
+        Some(2)
+    } else {
+        None
+    }
 }
 
 pub fn is_horizontal_rule(line: &str) -> bool {
@@ -607,16 +872,14 @@ pub fn parse_markdown(markdown: &str) -> Vec<Block> {
         let line = &lines[i];
         let trimmed = line.trim();
 
-        // Bloque de código con triple backtick
-        if let Some(after_fence) = trimmed.strip_prefix("```") {
-            let language = after_fence.trim().to_string();
+        // Bloque de código con cerca `` ` `` o `~` (FR-003).
+        if let Some((marker, open_len, language)) = parse_fence_open(line) {
             let mut code_lines: Vec<String> = Vec::new();
             i += 1;
             while i < lines.len() {
-                // A-12 / FR-012: sólo una línea que es exactamente ``` (con
-                // espacios opcionales alrededor) cierra el bloque; una apertura
-                // pegada como ```rust queda dentro como contenido.
-                if lines[i].trim() == "```" {
+                // A-12 / FR-012: sólo cierra el mismo marcador con longitud
+                // igual o mayor y sin texto adicional tras los delimitadores.
+                if is_fence_close(&lines[i], marker, open_len) {
                     i += 1;
                     break;
                 }
@@ -634,6 +897,17 @@ pub fn parse_markdown(markdown: &str) -> Vec<Block> {
             blocks.push(table_block);
             i = next_i;
             continue;
+        }
+
+        // FR-004: Setext promueve únicamente el párrafo inmediatamente anterior.
+        if let Some(level) = parse_setext_underline(line) {
+            if matches!(blocks.last(), Some(Block::Paragraph { .. })) {
+                if let Some(Block::Paragraph { inline }) = blocks.pop() {
+                    blocks.push(Block::Heading { level, inline });
+                }
+                i += 1;
+                continue;
+            }
         }
 
         if is_horizontal_rule(line) {
@@ -745,14 +1019,16 @@ mod tests {
             parse_inline("[label](url)"),
             vec![InlineNode::Link {
                 label: "label".into(),
-                target: "url".into()
+                target: "url".into(),
+                title: None
             }]
         );
         assert_eq!(
             parse_inline("![alt](url.png)"),
             vec![InlineNode::Image {
                 alt: "alt".into(),
-                target: "url.png".into()
+                target: "url.png".into(),
+                title: None
             }]
         );
     }
@@ -960,7 +1236,8 @@ mod tests {
             nodes,
             vec![InlineNode::Image {
                 alt: String::new(),
-                target: "a.png".into()
+                target: "a.png".into(),
+                title: None
             }]
         );
         assert_eq!(nodes[0].visible_text(), "🖼 [img]");
@@ -1122,5 +1399,250 @@ mod tests {
     fn test_pipe_in_list_is_not_table() {
         let blocks = parse_markdown("- item | other");
         assert!(matches!(blocks[0], Block::Unordered { .. }));
+    }
+
+    // --- Feature 007 · US1: escapes y cercas alternativas -------------------
+
+    #[test]
+    fn test_backslash_escapes_ascii_punctuation() {
+        // FR-001: la puntuación escapada deja de abrir formato.
+        assert_eq!(
+            parse_inline("\\*no cursiva\\*"),
+            vec![InlineNode::Text("*no cursiva*".into())]
+        );
+        assert_eq!(parse_inline("\\|"), vec![InlineNode::Text("|".into())]);
+        assert_eq!(
+            parse_inline("\\`no código\\`"),
+            vec![InlineNode::Text("`no código`".into())]
+        );
+        assert_eq!(parse_inline("\\\\"), vec![InlineNode::Text("\\".into())]);
+        assert_eq!(parse_inline("\\a"), vec![InlineNode::Text("\\a".into())]);
+        assert_eq!(
+            parse_inline("fin \\"),
+            vec![InlineNode::Text("fin \\".into())]
+        );
+    }
+
+    #[test]
+    fn test_escaped_delimiters_do_not_open_or_close_inline_format() {
+        // El `\*` interior tampoco cierra la cursiva: el cierre es el último.
+        assert_eq!(
+            parse_inline("*a\\*b*"),
+            vec![InlineNode::Italic("a*b".into())]
+        );
+        assert_eq!(
+            parse_inline("**a\\*b**"),
+            vec![InlineNode::Bold("a*b".into())]
+        );
+        assert_eq!(
+            parse_inline("\\*\\*no negrita\\*\\*"),
+            vec![InlineNode::Text("**no negrita**".into())]
+        );
+    }
+
+    #[test]
+    fn test_escapes_do_not_apply_inside_code() {
+        // FR-001: el código conserva la barra invertida literal.
+        assert_eq!(
+            parse_inline("`\\*`"),
+            vec![InlineNode::Code("\\*".into())]
+        );
+        let blocks = parse_markdown("```\n\\*\n```");
+        assert_eq!(
+            blocks,
+            vec![Block::CodeBlock {
+                language: String::new(),
+                lines: vec!["\\*".into()],
+            }]
+        );
+    }
+
+    #[test]
+    fn test_searchable_text_uses_unescaped_text() {
+        // FR-002: se busca sobre el texto visible, no sobre la sintaxis.
+        let blocks = parse_markdown("\\*ejemplo\\*");
+        assert_eq!(blocks[0].searchable_text(), "*ejemplo*");
+    }
+
+    #[test]
+    fn test_tilde_and_long_fences() {
+        // FR-003: `~~~` permite ```` ``` ```` dentro del bloque.
+        let blocks = parse_markdown("~~~\n```\n~~~");
+        assert_eq!(
+            blocks,
+            vec![Block::CodeBlock {
+                language: String::new(),
+                lines: vec!["```".into()],
+            }]
+        );
+
+        // Apertura de cuatro acentos graves: tres no cierran.
+        let blocks = parse_markdown("````rust\n```\n````");
+        assert_eq!(
+            blocks,
+            vec![Block::CodeBlock {
+                language: "rust".into(),
+                lines: vec!["```".into()],
+            }]
+        );
+
+        // La cerca sin cerrar llega hasta EOF.
+        let blocks = parse_markdown("~~~\nsin cierre");
+        assert_eq!(
+            blocks,
+            vec![Block::CodeBlock {
+                language: String::new(),
+                lines: vec!["sin cierre".into()],
+            }]
+        );
+    }
+
+    #[test]
+    fn test_fence_open_rejects_backticks_in_info_string() {
+        // FR-003: ```texto``` no abre un bloque hasta EOF.
+        assert!(parse_fence_open("```a`b").is_none());
+        assert!(parse_fence_open("~~~a`b").is_some());
+        assert!(parse_fence_open("``").is_none());
+    }
+
+    // --- Feature 007 · US2: Setext y enlaces/imágenes con título -----------
+
+    #[test]
+    fn test_setext_headings() {
+        let blocks = parse_markdown("Título\n===\n\nSubtítulo\n---");
+        assert_eq!(
+            blocks[0],
+            Block::Heading {
+                level: 1,
+                inline: vec![InlineNode::Text("Título".into())]
+            }
+        );
+        assert_eq!(blocks[1], Block::Blank);
+        assert_eq!(
+            blocks[2],
+            Block::Heading {
+                level: 2,
+                inline: vec![InlineNode::Text("Subtítulo".into())]
+            }
+        );
+    }
+
+    #[test]
+    fn test_setext_keeps_horizontal_rule_outside_paragraphs() {
+        // FR-004: `---` al inicio, tras línea en blanco, tras lista o con
+        // espacios internos sigue siendo regla horizontal.
+        assert_eq!(parse_markdown("---"), vec![Block::HorizontalRule]);
+        assert_eq!(
+            parse_markdown("texto\n\n---"),
+            vec![
+                Block::Paragraph {
+                    inline: vec![InlineNode::Text("texto".into())]
+                },
+                Block::Blank,
+                Block::HorizontalRule
+            ]
+        );
+        assert_eq!(
+            parse_markdown("- item\n---"),
+            vec![
+                Block::Unordered {
+                    level: 0,
+                    inline: vec![InlineNode::Text("item".into())]
+                },
+                Block::HorizontalRule
+            ]
+        );
+        assert_eq!(
+            parse_markdown("texto\n- - -"),
+            vec![
+                Block::Paragraph {
+                    inline: vec![InlineNode::Text("texto".into())]
+                },
+                Block::HorizontalRule
+            ]
+        );
+    }
+
+    #[test]
+    fn test_link_and_image_titles() {
+        // FR-005: destino y título separados, con tres delimitadores válidos.
+        assert_eq!(
+            parse_inline("[a](url \"Desc\")"),
+            vec![InlineNode::Link {
+                label: "a".into(),
+                target: "url".into(),
+                title: Some("Desc".into())
+            }]
+        );
+        assert_eq!(
+            parse_inline("[a](url 'Desc')"),
+            vec![InlineNode::Link {
+                label: "a".into(),
+                target: "url".into(),
+                title: Some("Desc".into())
+            }]
+        );
+        assert_eq!(
+            parse_inline("[a](url (Desc))"),
+            vec![InlineNode::Link {
+                label: "a".into(),
+                target: "url".into(),
+                title: Some("Desc".into())
+            }]
+        );
+        assert_eq!(
+            parse_inline("![alt](img.png \"Pie\")"),
+            vec![InlineNode::Image {
+                alt: "alt".into(),
+                target: "img.png".into(),
+                title: Some("Pie".into())
+            }]
+        );
+    }
+
+    #[test]
+    fn test_angle_destinations_and_balanced_parentheses() {
+        // FR-005: `<...>` con espacios y paréntesis balanceados.
+        assert_eq!(
+            parse_inline("[a](<mi doc.md> \"T\")"),
+            vec![InlineNode::Link {
+                label: "a".into(),
+                target: "mi doc.md".into(),
+                title: Some("T".into())
+            }]
+        );
+        assert_eq!(
+            parse_inline("[w](https://x.org/P_(v2))"),
+            vec![InlineNode::Link {
+                label: "w".into(),
+                target: "https://x.org/P_(v2)".into(),
+                title: None
+            }]
+        );
+        assert_eq!(
+            parse_inline("[a\\]b](url)"),
+            vec![InlineNode::Link {
+                label: "a]b".into(),
+                target: "url".into(),
+                title: None
+            }]
+        );
+    }
+
+    #[test]
+    fn test_invalid_links_stay_literal() {
+        assert_eq!(parse_inline("[]()"), vec![InlineNode::Text("[]()".into())]);
+        assert_eq!(
+            parse_inline("[etiqueta](\"solo titulo\")"),
+            vec![InlineNode::Text("[etiqueta](\"solo titulo\")".into())]
+        );
+    }
+
+    #[test]
+    fn test_link_title_is_not_indexed_for_search() {
+        // FR-006: el título es solo tooltip, nunca texto visible.
+        let blocks = parse_markdown("[a](url \"SoloTitulo\")");
+        assert_eq!(blocks[0].searchable_text(), "a");
+        assert!(!blocks[0].searchable_text().contains("SoloTitulo"));
     }
 }

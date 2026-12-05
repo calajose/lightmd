@@ -2,12 +2,60 @@
 
 Visor Markdown ultraligero y nativo construido en **Rust** con **`egui` / `eframe`**.
 
-**Versión actual: [`v0.6.1`](https://github.com/calajose/lightmd/releases/tag/v0.6.1)**
+**Versión actual: [`v0.7.0`](https://github.com/calajose/lightmd/releases/tag/v0.7.0)**
 — ver el [CHANGELOG](./CHANGELOG.md) para el detalle de cada entrega.
 
 El **mismo código fuente** compila para Linux (Wayland y X11) y para Windows, ambos en
 **64 bits**. Cada sistema produce su propio binario (no existe un ejecutable universal):
 `lightmd` (Linux) y `lightmd.exe` (Windows) se generan por separado con `cargo build`.
+
+## Por qué existe LightMD
+
+LightMD nació de una necesidad muy concreta: **ver Markdown rápido y sin adornos**.
+
+Al trabajar en análisis, proyectos, ideas o al registrar logs de salida se van
+acumulando ficheros `.md` que **no son notas personales**:
+
+- Son **ficheros para compartir**: se mandan tal cual, sin montar un vault detrás.
+- Son **entradas para otras IA**: se copian y se pegan como contexto; a veces sólo
+  quieres comprobar cómo quedan antes de pasarlos.
+- Son **salidas de herramientas**: informes, resultados y logs que sólo necesitas *leer*.
+
+Muchos de ellos vivían en **Obsidian**, pero **no siempre quería incluirlos en el
+vault**: el vault es para notas personales organizadas, no para artefactos que se
+comparten, se usan una vez o se descartan.
+
+Y los visores que ya había usado hasta el momento estaban pensados como
+**organizadores** (Obsidian, con su vault, sus backlinks y su grafo) o como
+**editores** (escribir, no ver). Faltaba algo **lo más simple posible**: abrir y leer.
+
+De ahí que LightMD sea un **visor**, no un organizador ni un editor:
+
+- **Portable:** un binario autónomo sin runtime ni dependencias; el mismo código
+  fuente compila para Linux (Wayland y X11) y Windows, en 64 bits.
+- **Ligero:** arranque casi instantáneo y consumo mínimo de memoria.
+- **Multiplataforma:** el mismo comportamiento y los mismos atajos en cualquier sistema.
+- **Simple:** un fichero a la vez, sin historial, sin base de datos y sin configuración
+  obligatoria.
+
+## Funciones
+
+- **Arranque instantáneo** y bajo consumo de memoria en un único binario nativo.
+- **Soporte nativo de Wayland, X11 y Windows**: todo el documento se dibuja en un único *framebuffer* sin crear sub-ventanas X11 por tabla o bloque.
+- **Apertura robusta:** archivos `.md`, `.markdown`, `.mdown`, `.mkd` y `.txt`, con la codificación detectada automáticamente (UTF-8, UTF-16 con BOM o Latin-1 como último recurso).
+- Encabezados con jerarquía tipográfica, listas (ordenadas y no ordenadas), tareas (`[x]` / `[ ]`) **con sangrado jerárquico**, citas con barra lateral —las líneas `>` consecutivas se agrupan y `>>` se anida— y bloques de código con botón **«Copiar»** que **conservan los tabuladores tal cual**.
+- Negrita con **fuente negrita real embebida** en el binario, cursiva, código en línea con pastilla de color, enlaces clicables (locales y web), imágenes y tachado.
+- **Enlaces con ancla:** `informe.md#sección` o `#título` abren el documento y desplazan el scroll al encabezado correspondiente.
+- **Imágenes como enlaces:** `![alt](ruta)` se muestra como `🖼 [alt]` clicable en lugar de incrustar la textura en el documento.
+- **Sintaxis Markdown ampliada:** escapes con `\` para puntuación ASCII (`\*`, `\|`, `` \` ``), cercas de código `~~~` y de cuatro o más acentos graves, encabezados Setext (`Título` + `===` / `---`) y títulos opcionales en enlaces e imágenes (`[guía](doc.md "Guía de uso")`), con destinos entre `<...>` y paréntesis balanceados. El título se muestra como tooltip y no se indexa en la búsqueda.
+- **Menú «Opciones»:** registra LightMD como visor por defecto de `.md` o anula el registro desde la propia aplicación, respetando las asociaciones de otros programas. En Linux pide confirmación antes de reemplazar otro visor y nunca borra el lanzador ni el icono; en Windows, si otro visor ya es el predeterminado, indica cómo elegir LightMD en Configuración.
+- **Apertura por arrastre:** arrastra un archivo Markdown sobre la ventana (con el aviso «Suelta para abrir»). Si sueltas varios, se abre el primero y se avisa de los ignorados. En Wayland nativo requiere arrancar con `LIGHTMD_BACKEND=x11` (ver nota en «Uso»).
+- **Tablas gráficas nativas**: bordes redondeados, cabecera destacada, *zebra striping*, líneas divisorias vectoriales de 1 px, alineación por columna (`:---`, `:---:`, `---:`), formato Markdown inline dentro de las celdas, ajuste multilínea y scroll horizontal por tabla.
+- Modo claro y oscuro con autodetección del tema del sistema y cambio en vivo (`Ctrl+D`).
+- Búsqueda rápida en el documento con resaltado y desplazamiento automático (`Ctrl+F`).
+- Control de zoom (`Ctrl++`, `Ctrl+-`, `Ctrl+0`) y recarga rápida (`F5`).
+- Diagnóstico integrado (`--diagnose`, `--debug` y menú **Ayuda → Diagnóstico**).
+- **CLI amable:** con varios archivos sólo se abre el primero y se avisa en `stderr`, sin alterar el código de salida.
 
 ## Cambio de tecnología en 0.6.0 (Python → Rust)
 
@@ -32,19 +80,6 @@ A partir de la **0.6.0** LightMD se reescribe por completo en **Rust** y
 **Última versión compatible con 32 bits:** la **[`v0.5.0`](https://github.com/calajose/lightmd/releases/tag/v0.5.0)**
 en Python + Tkinter. Se mantiene disponible en ese tag para quien la necesite,
 sin soporte activo.
-
-## Funciones
-
-- **Arranque instantáneo** y bajo consumo de memoria en un único binario nativo.
-- **Soporte nativo de Wayland, X11 y Windows**: todo el documento se dibuja en un único *framebuffer* sin crear sub-ventanas X11 por tabla o bloque.
-- Apertura de archivos `.md`, `.markdown`, `.mdown`, `.mkd` y `.txt`.
-- Encabezados con jerarquía tipográfica, listas (ordenadas y no ordenadas), tareas (`[x]` / `[ ]`), citas con barra lateral y bloques de código con botón **«Copiar»**.
-- Negrita, cursiva, código en línea con pastilla de color, enlaces clicables (locales y web), imágenes y tachado.
-- **Tablas gráficas nativas**: bordes redondeados, cabecera destacada, *zebra striping*, líneas divisorias vectoriales de 1 px, alineación por columna (`:---`, `:---:`, `---:`), formato Markdown inline dentro de las celdas, ajuste multilínea y scroll horizontal por tabla.
-- Modo claro y oscuro con autodetección del tema del sistema y cambio en vivo (`Ctrl+D`).
-- Búsqueda rápida en el documento con resaltado y desplazamiento automático (`Ctrl+F`).
-- Control de zoom (`Ctrl++`, `Ctrl+-`, `Ctrl+0`) y recarga rápida (`F5`).
-- Diagnóstico integrado (`--diagnose`, `--debug` y menú **Ayuda → Diagnóstico**).
 
 ## Requisitos de compilación
 
@@ -167,6 +202,16 @@ En CMD sería: `set RUSTFLAGS=-C target-cpu=native` y después `cargo build --re
 > **Nota:** las librerías del sistema de Windows que usa `winit`/`eframe` (user32, gdi32,
 > opengl32…) ya vienen con el propio sistema; solo hace falta el toolchain de Rust.
 
+**Desinstalar:**
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\uninstall_windows.ps1
+```
+
+Elimina `%LOCALAPPDATA%\lightmd`, el acceso directo del Menú de inicio y la clave
+de asociación `HKCU:\Software\Classes\LightMD.Markdown` (esta última sólo se
+retira si sigue apuntando a LightMD).
+
 ### Cross-compilación (opcional)
 
 Compilar el `.exe` desde Linux es posible con `cross` (Docker) o con el target
@@ -197,6 +242,23 @@ lightmd --diagnose
 # Registrar métricas de render en ~/.local/state/lightmd/lightmd.log
 lightmd --debug informe.md
 ```
+
+> **Nota sobre `---`:** una línea `---` inmediatamente debajo de un párrafo se
+> interpreta como encabezado Setext de nivel 2 (CommonMark). Para una regla
+> horizontal, colócala al inicio del documento, tras una línea en blanco o usa
+> `- - -`.
+
+> **Nota sobre arrastrar y soltar en Wayland:** `winit 0.30` (la versión que fija
+> `eframe 0.31`) no entrega ficheros arrastrados en Wayland nativo. Para usar el
+> arrastre en una sesión Wayland, arranca LightMD por X11/XWayland:
+>
+> ```bash
+> LIGHTMD_BACKEND=x11 lightmd informe.md
+> ```
+>
+> En X11 y Windows el arrastre funciona sin configuración. `LIGHTMD_BACKEND`
+> solo elige el backend de ventanas; el resto de funciones no cambia. Si no hay
+> `DISPLAY` disponible, LightMD avisa y mantiene Wayland.
 
 ## Ejecutar tests
 
