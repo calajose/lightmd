@@ -10,6 +10,52 @@ and this project adheres to [Semantic Versioning][semver].
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-05
+
+Entrega centrada en la fidelidad Markdown, la apertura por arrastre y la
+asociación de LightMD como visor por defecto (spec
+`007-formatos-markdown-arrastre-y-asociacion`). Sin dependencias nuevas:
+`Cargo.toml` y `Cargo.lock` solo cambian de versión.
+
+### Added
+
+- **Extensiones Markdown** (feature `007`): escapes de puntuación ASCII con `\`
+  (incluidos `\\` y la inmunidad dentro de código), cercas de código `~~~` y de
+  cuatro o más acentos graves con cierre del mismo marcador y longitud mayor o
+  igual que la apertura, encabezados Setext H1/H2 (`===` / `---`) y títulos
+  opcionales en enlaces e imágenes (`"..."`, `'...'`, `(...)`), con destinos
+  entre `<...>` y paréntesis balanceados. El título se muestra como tooltip y no
+  se indexa en la búsqueda.
+- **Menú «Opciones»** para registrar LightMD como visor por defecto de `.md` y
+  anular el registro sin salir de la aplicación. En Linux respeta un
+  `lightmd.desktop` ajeno, pide confirmación antes de reemplazar otro visor y
+  conserva `mimeapps.list` byte a byte; en Windows opera solo en `HKCU` y no
+  sobrescribe la asociación de otra aplicación (indica cómo elegir LightMD en
+  Configuración). Sin dependencias nuevas.
+- **Apertura por arrastre**: soltar un archivo sobre la ventana lo abre por el
+  mismo flujo que «Abrir…»; con varios archivos se abre el primero y se avisa de
+  los ignorados; se muestra «Suelta para abrir» mientras se arrastra. En Wayland
+  nativo requiere `LIGHTMD_BACKEND=x11` (ver «Limitaciones conocidas»).
+- Tests nuevos de parser, planificación de registro y clasificación de arrastre:
+  **72 tests** en total (66 lib + 6 bin), 100 % *headless*.
+
+### Changed
+
+- **`---` inmediatamente debajo de un párrafo** ahora se interpreta como
+  encabezado Setext H2 (CommonMark) en lugar de regla horizontal. Al inicio del
+  documento, tras una línea en blanco o tras listas, citas o tablas sigue siendo
+  regla horizontal; `- - -` también.
+- `InlineNode::Link` e `InlineNode::Image` incorporan `title: Option<String>`
+  (cambio interno del AST, sin API pública externa).
+
+### Limitaciones conocidas
+
+- **Arrastrar y soltar en Wayland nativo:** `winit 0.30` (la versión que fija
+  `eframe 0.31`) solo emite eventos de ficheros arrastrados en X11; en Wayland
+  nativo la ventana no recibe el arrastre. Arranca con `LIGHTMD_BACKEND=x11`
+  para usar X11/XWayland, donde sí funciona. No se añaden dependencias y el
+  backend por defecto no cambia (Wayland nativo si está disponible).
+
 ## [0.6.1] - 2026-12-02
 
 Segunda entrega de la fase de **mantenimiento** (spec `006-modernization-corrections`).

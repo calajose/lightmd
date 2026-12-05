@@ -15,9 +15,21 @@ Instrucciones permanentes para sesiones de OpenCode y colaboradores en `lightmd`
   2. Correr los tests (**parar si fallan**).
   3. `git checkout main`.
   4. `git merge --no-ff <rama-de-feature>` con mensaje `Merge feature NNN: <nombre>`.
-  5. Borrar la rama local de la feature.
+  5. Borrar la rama local de la feature (y la remota con `git push origin --delete <rama>` si existe).
   6. Mostrar `git log --oneline --graph -10`.
 - Esta orden del usuario cuenta como la solicitud explícita que exige la regla 1.
+
+## Publicación de una release
+
+- Preparación del cambio (en `main` o en la rama de feature):
+  1. Subir la versión en `Cargo.toml` y `Cargo.lock` (un `cargo build` resincroniza el lock).
+  2. Entrada nueva en `CHANGELOG.md` bajo `## [X.Y.Z] - YYYY-MM-DD` (formato Keep a Changelog).
+  3. Actualizar la línea de versión actual del `README.md` y dejar `cargo test` en verde.
+- Publicación (requiere solicitud explícita, como el cierre de feature):
+  1. `git push origin main`.
+  2. `git tag -a vX.Y.Z -m "LightMD X.Y.Z — <resumen>"` y `git push origin vX.Y.Z`.
+  3. El tag dispara `.github/workflows/release.yml`: `cargo test --locked` + `cargo build --release --locked` en Ubuntu y Windows, y publica la release con los assets `lightmd-x86_64-linux` y `lightmd-x86_64-windows.exe` (`generate_release_notes: true`).
+  4. Verificar con `gh run list` y `gh release view vX.Y.Z` (ambos jobs deben quedar en `success`).
 
 ## Constitución vigente (Fase actual: mantenimiento de un sistema en producción)
 

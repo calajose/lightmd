@@ -45,6 +45,78 @@ pub fn parse_cli_args(args: &[String]) -> Result<CliOptions, String> {
     Ok(opts)
 }
 
+/// FR-013: `winit 0.30` solo emite eventos de arrastre en X11. `LIGHTMD_BACKEND=x11`
+/// fuerza X11/XWayland (donde el arrastre funciona); el resto mantiene el backend
+/// nativo (Wayland primero si está disponible).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LinuxBackendPlan {
+    Native,
+    ForceX11,
+    ForceX11WithoutDisplay,
+}
+
+fn resolve_linux_backend(
+    requested: Option<&str>,
+    _has_wayland: bool,
+    has_display: bool,
+) -> LinuxBackendPlan {
+    let requested = requested.unwrap_or("").trim().to_ascii_lowercase();
+    if requested == "x11" {
+        if has_display {
+            LinuxBackendPlan::ForceX11
+        } else {
+            LinuxBackendPlan::ForceX11WithoutDisplay
+        }
+    } else {
+        LinuxBackendPlan::Native
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn apply_linux_backend_choice() {
+    let requested = env::var("LIGHTMD_BACKEND").ok();
+    let present = |name: &str| {
+        env::var_os(name)
+            .map(|value| !value.is_empty())
+            .unwrap_or(false)
+    };
+    let has_wayland = present("WAYLAND_DISPLAY") || present("WAYLAND_SOCKET");
+    let has_display = present("DISPLAY");
+
+    match resolve_linux_backend(requested.as_deref(), has_wayland, has_display) {
+        LinuxBackendPlan::ForceX11 => {
+            // winit elige Wayland si WAYLAND_DISPLAY/WAYLAND_SOCKET existen
+            // (winit-0.30.13/src/platform_impl/linux/mod.rs::L734-L753); retirarlos
+            // de nuestro entorno hace que use DISPLAY (X11/XWayland).
+            env::remove_var("WAYLAND_DISPLAY");
+            env::remove_var("WAYLAND_SOCKET");
+            let _ = diagnostics::append_entry(
+                "backend: X11 forzado por LIGHTMD_BACKEND=x11 (arrastre de ficheros disponible)",
+            );
+        }
+        LinuxBackendPlan::ForceX11WithoutDisplay => {
+            eprintln!(
+                "lightmd: LIGHTMD_BACKEND=x11 requiere DISPLAY (X11/XWayland); \
+                 se mantiene el backend nativo"
+            );
+            let _ = diagnostics::append_entry(
+                "backend: LIGHTMD_BACKEND=x11 ignorado por falta de DISPLAY",
+            );
+        }
+        LinuxBackendPlan::Native => {
+            if has_wayland {
+                let _ = diagnostics::append_entry(
+                    "backend: Wayland nativo (winit 0.30 no entrega arrastre; \
+                     usa LIGHTMD_BACKEND=x11)",
+                );
+            }
+        }
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn apply_linux_backend_choice() {}
+
 fn print_help() {
     println!(
         "lightmd {VERSION}
@@ -97,6 +169,10 @@ fn main() -> ExitCode {
             opts.extra_files.join(" ")
         );
     }
+
+    // FR-013: en Wayland nativo winit 0.30 no entrega ficheros arrastrados; el
+    // usuario puede forzar X11/XWayland con LIGHTMD_BACKEND=x11.
+    apply_linux_backend_choice();
 
     let mut viewport = egui::ViewportBuilder::default()
         .with_title(APP_NAME)
@@ -166,5 +242,42 @@ mod tests {
     #[test]
     fn test_cli_unknown_flag_errors() {
         assert!(parse_cli_args(&["--no-existe".to_string()]).is_err());
+    }
+
+    #[test]
+    fn test_resolve_linux_backend_defaults_to_native() {
+        assert_eq!(
+            resolve_linux_backend(None, true, true),
+            LinuxBackendPlan::Native
+        );
+        assert_eq!(
+            resolve_linux_backend(Some(""), true, true),
+            LinuxBackendPlan::Native
+        );
+        assert_eq!(
+            resolve_linux_backend(Some("wayland"), true, true),
+            LinuxBackendPlan::Native
+        );
+        assert_eq!(
+            resolve_linux_backend(Some("desconocido"), true, true),
+            LinuxBackendPlan::Native
+        );
+    }
+
+    #[test]
+    fn test_resolve_linux_backend_forces_x11_when_requested() {
+        assert_eq!(
+            resolve_linux_backend(Some("x11"), true, true),
+            LinuxBackendPlan::ForceX11
+        );
+        assert_eq!(
+            resolve_linux_backend(Some(" X11 "), false, true),
+            LinuxBackendPlan::ForceX11
+        );
+        // Sin DISPLAY no hay X11/XWayland al que saltar.
+        assert_eq!(
+            resolve_linux_backend(Some("x11"), true, false),
+            LinuxBackendPlan::ForceX11WithoutDisplay
+        );
     }
 }

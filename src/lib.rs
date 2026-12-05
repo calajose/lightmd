@@ -2,6 +2,7 @@
 
 pub mod diagnostics;
 pub mod parser;
+pub mod registration;
 pub mod theme;
 pub mod viewer;
 

@@ -2,6 +2,10 @@
 
 use crate::diagnostics;
 use crate::parser::{inline_visible_text, parse_markdown, slugify, Block, ColumnAlign, InlineNode};
+use crate::registration::{
+    self, PendingLinuxConfirm, RegisterPlanOutcome, RegistrationFeedback, RegistrationState,
+    UnregisterPlanOutcome,
+};
 use crate::theme::{
     apply_egui_theme, detect_system_dark_mode, register_bold_font, ThemePalette, BOLD_FONT_FAMILY,
 };
@@ -69,6 +73,35 @@ pub struct SearchMatch {
     pub match_in_block: usize,
 }
 
+/// FR-014: clasificación pura del arrastre antes de tocar la UI.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DropDecision {
+    IgnoredModalOpen,
+    NoLocalPaths,
+    OpenFile {
+        primary: PathBuf,
+        ignored_extras: Vec<PathBuf>,
+    },
+}
+
+/// FR-013 / FR-014: abre sólo la primera ruta local; el resto se notifica.
+pub fn classify_dropped_files(
+    paths: &[Option<PathBuf>],
+    has_open_modal: bool,
+) -> DropDecision {
+    if has_open_modal {
+        return DropDecision::IgnoredModalOpen;
+    }
+    let mut locals = paths.iter().filter_map(|path| path.clone());
+    let Some(primary) = locals.next() else {
+        return DropDecision::NoLocalPaths;
+    };
+    DropDecision::OpenFile {
+        primary,
+        ignored_extras: locals.collect(),
+    }
+}
+
 pub fn load_app_icon() -> Option<egui::IconData> {
     let data = app_icon_data()?;
     Some(egui::IconData {
@@ -76,6 +109,11 @@ pub fn load_app_icon() -> Option<egui::IconData> {
         width: data.width,
         height: data.height,
     })
+}
+
+/// FR-008: bytes del PNG embebido para el icono que instala el registro.
+pub fn app_icon_png_bytes() -> &'static [u8] {
+    APP_ICON_PNG
 }
 
 pub struct MarkdownViewerApp {
@@ -102,6 +140,12 @@ pub struct MarkdownViewerApp {
     pub heading_anchors: Vec<(String, usize)>,
     /// A-03 / FR-003: bloque al que desplazar el scroll en el siguiente frame.
     pub pending_scroll_to_block: Option<usize>,
+    /// FR-007: caché perezosa del estado de registro para el menú «Opciones».
+    pub registration_state: Option<RegistrationState>,
+    /// FR-008: confirmación pendiente en Linux antes de reemplazar otro visor.
+    pub pending_register_confirm: Option<PendingLinuxConfirm>,
+    /// FR-011: modal informativo (errores o instrucciones de Windows).
+    pub registration_info_modal: Option<(String, String)>,
     toolbar_icon: Option<TextureHandle>,
 }
 
@@ -150,6 +194,9 @@ impl MarkdownViewerApp {
             pending_large_file: None,
             heading_anchors: Vec::new(),
             pending_scroll_to_block: None,
+            registration_state: None,
+            pending_register_confirm: None,
+            registration_info_modal: None,
             toolbar_icon,
         };
 
@@ -267,6 +314,16 @@ impl MarkdownViewerApp {
     /// A-15: restablecimiento de zoom centralizado.
     fn reset_zoom(&mut self) {
         self.zoom = ZOOM_DEFAULT;
+    }
+
+    /// FR-014: cualquier modal abierto tiene prioridad sobre otras acciones.
+    pub fn has_open_modal(&self) -> bool {
+        self.show_about_modal
+            || self.show_diagnostics_modal
+            || self.error_modal.is_some()
+            || self.pending_large_file.is_some()
+            || self.pending_register_confirm.is_some()
+            || self.registration_info_modal.is_some()
     }
 
     pub fn show_search(&mut self) {
@@ -547,6 +604,27 @@ impl MarkdownViewerApp {
                 }
             });
 
+            ui.menu_button("Opciones", |ui| {
+                if self.registration_state.is_none() {
+                    self.registration_state = Some(registration::query_registration_state());
+                }
+                let state_label = match self.registration_state {
+                    Some(RegistrationState::Registered) => "Estado: Registrado",
+                    Some(RegistrationState::NotRegistered) => "Estado: No registrado",
+                    _ => "Estado: Desconocido",
+                };
+                ui.label(state_label);
+                ui.separator();
+                if ui.button("Registrar").clicked() {
+                    ui.close_menu();
+                    self.handle_register();
+                }
+                if ui.button("Anular Registro").clicked() {
+                    ui.close_menu();
+                    self.handle_unregister();
+                }
+            });
+
             ui.menu_button("Ayuda", |ui| {
                 if ui.button("Acerca de").clicked() {
                     ui.close_menu();
@@ -561,6 +639,98 @@ impl MarkdownViewerApp {
                 }
             });
         });
+    }
+
+    fn handle_register(&mut self) {
+        match registration::prepare_register() {
+            Ok(RegisterPlanOutcome::Ready { actions, feedback }) => {
+                match registration::execute_register(&actions) {
+                    Ok(()) => self.apply_registration_feedback(feedback),
+                    Err(err) => self.report_registration_error(err),
+                }
+            }
+            Ok(RegisterPlanOutcome::NeedsConfirmation {
+                current_default,
+                actions_on_confirm,
+            }) => {
+                self.pending_register_confirm = Some(PendingLinuxConfirm {
+                    current_default,
+                    actions: actions_on_confirm,
+                });
+            }
+            Ok(RegisterPlanOutcome::RefusedForeignDesktop { path }) => {
+                let message = format!(
+                    "Ya existe una entrada de escritorio ajena en {}.\n\
+                     No se ha modificado para respetar la configuración del sistema.\n\
+                     Renómbrala o elimínala manualmente si deseas que LightMD la sustituya.",
+                    path.display()
+                );
+                self.report_registration_error(message);
+            }
+            Err(err) => self.report_registration_error(err),
+        }
+    }
+
+    fn handle_unregister(&mut self) {
+        match registration::prepare_unregister() {
+            Ok(UnregisterPlanOutcome::NothingToDo) => {
+                diagnostics::append_entry("registro: no hay nada que anular");
+                self.status_text = "No hay registro de LightMD que anular".to_string();
+                self.registration_state = Some(RegistrationState::NotRegistered);
+            }
+            Ok(UnregisterPlanOutcome::Ready { actions, summary }) => {
+                match registration::execute_unregister(&actions) {
+                    Ok(()) => {
+                        diagnostics::append_entry("registro: anulación completada");
+                        self.status_text = summary;
+                        self.registration_state =
+                            Some(registration::query_registration_state());
+                    }
+                    Err(err) => self.report_registration_error(err),
+                }
+            }
+            Err(err) => self.report_registration_error(err),
+        }
+    }
+
+    fn apply_registration_feedback(&mut self, feedback: RegistrationFeedback) {
+        match feedback {
+            RegistrationFeedback::StatusMessage(message) => {
+                diagnostics::append_entry(&format!("registro: {message}"));
+                self.status_text = message;
+            }
+            RegistrationFeedback::InfoModal { title, message } => {
+                diagnostics::append_entry(&format!("registro: {title}"));
+                self.registration_info_modal = Some((title, message));
+            }
+        }
+        self.registration_state = Some(registration::query_registration_state());
+    }
+
+    fn report_registration_error(&mut self, err: String) {
+        diagnostics::append_entry(&format!("registro: ERROR {err}"));
+        self.status_text = "No se pudo completar la operación de registro".to_string();
+        self.registration_info_modal = Some(("Registro de LightMD".to_string(), err));
+        self.registration_state = Some(RegistrationState::Unknown);
+    }
+
+    fn confirm_pending_registration(&mut self, confirm: bool) {
+        let Some(pending) = self.pending_register_confirm.take() else {
+            return;
+        };
+        if !confirm {
+            self.status_text =
+                "Registro cancelado; se conserva la asociación actual".to_string();
+            return;
+        }
+        match registration::execute_register(&pending.actions) {
+            Ok(()) => {
+                diagnostics::append_entry("registro: confirmado reemplazo de asociación previa");
+                self.status_text = "LightMD registrado para abrir archivos .md".to_string();
+                self.registration_state = Some(registration::query_registration_state());
+            }
+            Err(err) => self.report_registration_error(err),
+        }
     }
 
     fn render_toolbar(&mut self, ctx: &egui::Context, ui: &mut Ui, palette: &ThemePalette) {
@@ -1054,6 +1224,43 @@ impl MarkdownViewerApp {
                     });
                 });
         }
+
+        if let Some(pending) = self.pending_register_confirm.clone() {
+            egui::Window::new("Confirmar asociación")
+                .collapsible(false)
+                .resizable(false)
+                .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
+                .show(ctx, |ui| {
+                    ui.label(format!(
+                        "text/markdown ya está asociado actualmente a «{}».\n\n\
+                         ¿Quieres reemplazar esa asociación por LightMD Viewer?",
+                        pending.current_default
+                    ));
+                    ui.add_space(10.0);
+                    ui.horizontal(|ui| {
+                        if ui.button("Reemplazar").clicked() {
+                            self.confirm_pending_registration(true);
+                        }
+                        if ui.button("Cancelar").clicked() {
+                            self.confirm_pending_registration(false);
+                        }
+                    });
+                });
+        }
+
+        if let Some((title, message)) = self.registration_info_modal.clone() {
+            egui::Window::new(title)
+                .collapsible(false)
+                .resizable(false)
+                .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
+                .show(ctx, |ui| {
+                    ui.label(message);
+                    ui.add_space(10.0);
+                    if ui.button("Aceptar").clicked() {
+                        self.registration_info_modal = None;
+                    }
+                });
+        }
     }
 }
 
@@ -1443,7 +1650,7 @@ fn render_inline_content(
         ui.spacing_mut().item_spacing.x = 0.0;
         for node in nodes {
             match node {
-                InlineNode::Link { target, .. } => {
+                InlineNode::Link { target, title, .. } => {
                     // A-05: la etiqueta del enlace se compone con el mismo
                     // pipeline de resaltado que el resto del texto.
                     let job = build_layout_job(
@@ -1458,12 +1665,12 @@ fn render_inline_content(
                     let resp = ui
                         .add(egui::Label::new(job).sense(Sense::click()))
                         .on_hover_cursor(egui::CursorIcon::PointingHand)
-                        .on_hover_text(target);
+                        .on_hover_text(title.as_deref().unwrap_or(target));
                     if resp.clicked() {
                         *clicked_link = Some(target.clone());
                     }
                 }
-                InlineNode::Image { target, .. } => {
+                InlineNode::Image { target, title, .. } => {
                     let job = build_layout_job(
                         std::slice::from_ref(node),
                         font_size,
@@ -1476,7 +1683,7 @@ fn render_inline_content(
                     let resp = ui
                         .add(egui::Label::new(job).sense(Sense::click()))
                         .on_hover_cursor(egui::CursorIcon::PointingHand)
-                        .on_hover_text(target);
+                        .on_hover_text(title.as_deref().unwrap_or(target));
                     if resp.clicked() {
                         *clicked_link = Some(target.clone());
                     }
@@ -1772,6 +1979,53 @@ pub fn decode_file_bytes(bytes: &[u8]) -> String {
 impl eframe::App for MarkdownViewerApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.handle_shortcuts(ctx);
+
+        // FR-013–FR-015: arrastre de ficheros sobre la ventana.
+        let (is_hovering, dropped_paths) = ctx.input(|input| {
+            let hovering = !input.raw.hovered_files.is_empty();
+            let dropped = input
+                .raw
+                .dropped_files
+                .iter()
+                .map(|file| file.path.clone())
+                .collect::<Vec<_>>();
+            (hovering, dropped)
+        });
+        if !dropped_paths.is_empty() {
+            match classify_dropped_files(&dropped_paths, self.has_open_modal()) {
+                DropDecision::IgnoredModalOpen => {
+                    self.status_text =
+                        "Cierra el diálogo actual para abrir el archivo arrastrado".to_string();
+                }
+                DropDecision::NoLocalPaths => {
+                    self.status_text = "Solo se pueden abrir archivos locales".to_string();
+                }
+                DropDecision::OpenFile {
+                    primary,
+                    ignored_extras,
+                } => {
+                    self.open_path(ctx, primary, false);
+                    if !ignored_extras.is_empty() && !self.has_open_modal() {
+                        let names: Vec<String> = ignored_extras
+                            .iter()
+                            .map(|path| display_file_name(path))
+                            .collect();
+                        diagnostics::append_entry(&format!(
+                            "arrastre: abierto 1 archivo; ignorados {}: {}",
+                            ignored_extras.len(),
+                            names.join(", ")
+                        ));
+                        self.status_text = format!(
+                            "{} | {} archivo(s) ignorado(s): {}",
+                            self.status_text,
+                            ignored_extras.len(),
+                            names.join(", ")
+                        );
+                    }
+                }
+            }
+        }
+
         let palette = if self.dark_mode {
             ThemePalette::dark()
         } else {
@@ -1826,6 +2080,28 @@ impl eframe::App for MarkdownViewerApp {
             .show(ctx, |ui| {
                 self.render_document(ctx, ui, &palette);
             });
+
+        // FR-015: aviso visible mientras se arrastra un elemento sobre la ventana.
+        if is_hovering && !self.has_open_modal() {
+            egui::Area::new(egui::Id::new("drop_hint_overlay"))
+                .order(egui::Order::Foreground)
+                .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
+                .show(ctx, |ui| {
+                    egui::Frame::NONE
+                        .fill(palette.surface_bg)
+                        .stroke(Stroke::new(2.0, palette.link_fg))
+                        .corner_radius(CornerRadius::same(10))
+                        .inner_margin(Margin::same(18))
+                        .show(ui, |ui| {
+                            ui.label(
+                                RichText::new("Suelta para abrir")
+                                    .size(20.0)
+                                    .strong()
+                                    .color(palette.fg),
+                            );
+                        });
+                });
+        }
 
         self.render_modals(ctx);
     }
@@ -2102,5 +2378,46 @@ mod tests {
         assert!(job.sections.iter().all(|s| {
             s.format.font_id.family == FontFamily::Name(BOLD_FONT_FAMILY.into())
         }));
+    }
+
+    #[test]
+    fn test_classify_dropped_files_all_branches() {
+        // FR-014: modal abierto tiene prioridad.
+        let a = PathBuf::from("/tmp/a.md");
+        assert_eq!(
+            classify_dropped_files(&[Some(a.clone())], true),
+            DropDecision::IgnoredModalOpen
+        );
+
+        // Sin rutas locales (URL/texto) o sin ficheros.
+        assert_eq!(
+            classify_dropped_files(&[None, None], false),
+            DropDecision::NoLocalPaths
+        );
+        assert_eq!(classify_dropped_files(&[], false), DropDecision::NoLocalPaths);
+
+        // Un único fichero.
+        assert_eq!(
+            classify_dropped_files(&[Some(a.clone())], false),
+            DropDecision::OpenFile {
+                primary: a.clone(),
+                ignored_extras: Vec::new()
+            }
+        );
+
+        // Lote: se abre el primero y se recogen los extras (las entradas sin
+        // ruta local se ignoran sin convertirse en extras).
+        let b = PathBuf::from("/tmp/b.md");
+        let c = PathBuf::from("/tmp/c.md");
+        assert_eq!(
+            classify_dropped_files(
+                &[Some(a.clone()), Some(b.clone()), None, Some(c.clone())],
+                false
+            ),
+            DropDecision::OpenFile {
+                primary: a,
+                ignored_extras: vec![b, c]
+            }
+        );
     }
 }
