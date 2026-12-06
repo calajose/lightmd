@@ -2,7 +2,7 @@
 
 Visor Markdown ultraligero y nativo construido en **Rust** con **`egui` / `eframe`**.
 
-**Versión actual: [`v0.7.0`](https://github.com/calajose/lightmd/releases/tag/v0.7.0)**
+**Versión actual: [`v0.7.1`](https://github.com/calajose/lightmd/releases/tag/v0.7.1)**
 — ver el [CHANGELOG](./CHANGELOG.md) para el detalle de cada entrega.
 
 El **mismo código fuente** compila para Linux (Wayland y X11) y para Windows, ambos en
