@@ -117,6 +117,11 @@ fn apply_linux_backend_choice() {
 #[cfg(not(target_os = "linux"))]
 fn apply_linux_backend_choice() {}
 
+/// Título inicial de la ventana con la versión (FR-014 / SC-006).
+fn initial_window_title(version: &str) -> String {
+    format!("{APP_NAME} {version}")
+}
+
 fn print_help() {
     println!(
         "lightmd {VERSION}
@@ -175,7 +180,7 @@ fn main() -> ExitCode {
     apply_linux_backend_choice();
 
     let mut viewport = egui::ViewportBuilder::default()
-        .with_title(APP_NAME)
+        .with_title(initial_window_title(VERSION))
         .with_app_id("Lightmd")
         .with_inner_size([DEFAULT_WIDTH, DEFAULT_HEIGHT])
         .with_min_inner_size([650.0, 450.0]);

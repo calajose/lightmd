@@ -2,6 +2,7 @@
 
 pub mod block;
 pub mod diagnostics;
+pub mod fonts;
 pub mod highlight;
 pub mod inline;
 pub mod parser;

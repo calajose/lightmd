@@ -134,23 +134,73 @@ pub const BOLD_FONT_FAMILY: &str = "lightmd-bold";
 /// Es un recurso, no una dependencia: no requiere aprobación de principio IV.
 const BOLD_FONT_TTF: &[u8] = include_bytes!("../resources/lightmd-bold.ttf");
 
-/// Registra la fuente bold embebida en egui. Se llama **una sola vez** al
-/// arrancar, antes del primer frame, para no invalidar el atlas de fuentes en
-/// cada cambio de tema (A-14 / FR-014).
-pub fn register_bold_font(ctx: &egui::Context) {
+/// Fuentes por defecto de `egui` (`epaint-0.31.1/src/text/fonts.rs::L323-L343`)
+/// usadas como respaldo.
+pub const FALLBACK_FONTS: [&str; 4] = [
+    "Ubuntu-Light",
+    "NotoEmoji-Regular",
+    "emoji-icon-font",
+    "Hack",
+];
+
+/// Noto Emoji monocroma (SIL OFL 1.1 — véase `resources/lightmd-emoji-OFL.txt`).
+/// Cubre 1512 puntos de código frente a los 887 del subconjunto de `egui`, que no
+/// incluye emojis posteriores a 2016 como `🧡` (U+1F9E1) o `🦐` (U+1F990) (A-47).
+const EMOJI_FONT_TTF: &[u8] = include_bytes!("../resources/lightmd-emoji.ttf");
+
+/// Nombre de la fuente de emoji incluida en el binario.
+pub const EMOJI_FONT_FAMILY: &str = "lightmd-emoji";
+
+/// Nombre de la fuente CJK cargada en tiempo de ejecución (FR-002b).
+pub const CJK_FONT_FAMILY: &str = "lightmd-cjk";
+
+/// Definiciones de fuente del visor: las de `egui` más la negrita embebida.
+///
+/// - La familia de negrita incluye los mismos respaldos que la proporcional más
+///   `Hack`; antes solo contenía Open Sans Bold, que no cubre `⚠` (U+26A0) ni
+///   `◻` (U+25FB), de donde salía el `??` de A-46.
+/// - `Hack` se añade al final de la proporcional porque es la única fuente
+///   incluida que cubre el acento combinante `U+0301` (FR-009).
+pub fn build_font_definitions() -> egui::FontDefinitions {
     let mut fonts = egui::FontDefinitions::default();
     fonts.font_data.insert(
         BOLD_FONT_FAMILY.to_owned(),
         egui::FontData::from_static(BOLD_FONT_TTF).into(),
     );
+    fonts.font_data.insert(
+        EMOJI_FONT_FAMILY.to_owned(),
+        egui::FontData::from_static(EMOJI_FONT_TTF).into(),
+    );
+
+    let mut bold = vec![BOLD_FONT_FAMILY.to_owned()];
+    bold.extend(FALLBACK_FONTS.iter().map(|name| (*name).to_owned()));
+    bold.push(EMOJI_FONT_FAMILY.to_owned());
+    fonts.families.insert(
+        egui::FontFamily::Name(std::sync::Arc::from(BOLD_FONT_FAMILY)),
+        bold,
+    );
+
+    // La fuente de emoji propia va al final: no altera los caracteres que ya
+    // dibujaban las fuentes de egui y solo entra para los que faltaban (A-47).
+    for family in [
+        egui::FontFamily::Proportional,
+        egui::FontFamily::Monospace,
+    ] {
+        let list = fonts.families.entry(family).or_default();
+        if !list.iter().any(|name| name == "Hack") {
+            list.push("Hack".to_owned());
+        }
+        list.push(EMOJI_FONT_FAMILY.to_owned());
+    }
+
     fonts
-        .families
-        .entry(egui::FontFamily::Name(std::sync::Arc::from(
-            BOLD_FONT_FAMILY,
-        )))
-        .or_default()
-        .push(BOLD_FONT_FAMILY.to_owned());
-    ctx.set_fonts(fonts);
+}
+
+/// Registra las fuentes del visor en egui. Se llama **una sola vez** al
+/// arrancar, antes del primer frame, para no invalidar el atlas de fuentes en
+/// cada cambio de tema (A-14 / FR-014).
+pub fn register_bold_font(ctx: &egui::Context) {
+    ctx.set_fonts(build_font_definitions());
 }
 
 pub fn detect_system_dark_mode() -> bool {
@@ -274,5 +324,77 @@ mod tests {
         // Y la familia es utilizable: tiene glifos para texto en negrita.
         let font_id = egui::FontId::new(16.0, egui::FontFamily::Name(BOLD_FONT_FAMILY.into()));
         assert!(ctx.fonts(|f| f.has_glyphs(&font_id, "LightMD áéíóúñ")));
+    }
+
+    /// Materializa las fuentes con un frame vacío y devuelve el contexto listo.
+    fn ctx_with_fonts() -> egui::Context {
+        let ctx = egui::Context::default();
+        register_bold_font(&ctx);
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                ui.label(egui::RichText::new("x").strong());
+            });
+        });
+        ctx
+    }
+
+    #[test]
+    fn test_bold_family_has_fallbacks_for_missing_glyphs() {
+        // A-46 / FR-011: la negrita debe dibujar `⚠` (solo en NotoEmoji) y el
+        // acento combinante (solo en Hack), sin caer en `?` ni en `◻`.
+        let ctx = ctx_with_fonts();
+        let bold = egui::FontId::new(16.0, egui::FontFamily::Name(BOLD_FONT_FAMILY.into()));
+        assert!(ctx.fonts(|f| f.has_glyphs(&bold, "⚠")), "⚠ debe tener glifo en negrita");
+        assert!(
+            ctx.fonts(|f| f.has_glyphs(&bold, "\u{0301}")),
+            "U+0301 debe tener glifo en negrita"
+        );
+    }
+
+    #[test]
+    fn test_proportional_family_covers_combining_acute() {
+        // FR-009: `U+0301` disponible en la proporcional gracias al respaldo Hack.
+        // `has_glyphs("◻")` no es comprobable: epaint compara contra el propio
+        // glifo de reemplazo y devuelve siempre falso (falso negativo documentado
+        // en `epaint-0.31.1/src/text/font.rs::L441`).
+        let ctx = ctx_with_fonts();
+        let proportional = egui::FontId::proportional(16.0);
+        assert!(ctx.fonts(|f| f.has_glyphs(&proportional, "\u{0301}")));
+    }
+
+    #[test]
+    fn test_bundled_emoji_font_covers_modern_emoji() {
+        // A-47: el subconjunto de egui (887 puntos) no incluye `🧡` ni `🦐`;
+        // la fuente Noto Emoji monocroma incluida sí.
+        let ctx = ctx_with_fonts();
+        let proportional = egui::FontId::proportional(16.0);
+        assert!(ctx.fonts(|f| f.has_glyphs(&proportional, "🧡🦐")));
+        assert!(ctx.fonts(|f| f.has_glyphs(&proportional, "✈⚠❤🎉")));
+    }
+
+    #[test]
+    fn test_emoji_font_resource_is_valid_ttf() {
+        assert!(EMOJI_FONT_TTF.len() > 1024);
+        let sfnt = u32::from_be_bytes(EMOJI_FONT_TTF[0..4].try_into().unwrap());
+        assert_eq!(sfnt, 0x0001_0000, "no es un TTF/OTF TrueType");
+    }
+
+    #[test]
+    fn test_monospace_family_covers_box_drawing_and_arrows() {
+        // FR-002: caracteres de caja y flechas en bloques de código.
+        let ctx = ctx_with_fonts();
+        let mono = egui::FontId::monospace(16.0);
+        assert!(ctx.fonts(|f| f.has_glyphs(&mono, "→ ⇒ ┌─┐│└─┘ ∑ ≤ ≠")));
+    }
+
+    #[test]
+    fn test_proportional_family_covers_latin_symbols_and_emoji() {
+        // FR-002 / FR-002a: tipografía, griego, cirílico y emojis simples.
+        let ctx = ctx_with_fonts();
+        let proportional = egui::FontId::proportional(16.0);
+        assert!(ctx.fonts(|f| f.has_glyphs(&proportional, "“ ” … — € é")));
+        assert!(ctx.fonts(|f| f.has_glyphs(&proportional, "Καλημέρα")));
+        assert!(ctx.fonts(|f| f.has_glyphs(&proportional, "Здравствуйте")));
+        assert!(ctx.fonts(|f| f.has_glyphs(&proportional, "😀 🚀 ⚠ ❤")));
     }
 }
