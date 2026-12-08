@@ -6,6 +6,60 @@ and this project adheres to [Semantic Versioning][semver].
 [semver]: https://semver.org/
 ## [Unreleased]
 
+## [0.8.1] - 2026-12-08
+
+Cuarta entrega de la fase de mantenimiento (spec `009-unicode-glyph-coverage`):
+corrección de la **visualización de caracteres Unicode** y de la **detección de
+codificaciones**. Cierra las anomalías **A-45** y **A-46**, registradas antes de
+tocar el código, y no añade ninguna dependencia.
+
+### Fixed
+
+- **Símbolos que se veían como `??`** (`A-46`): la familia de negrita solo
+  contenía la fuente embebida y no tenía respaldos, así que `⚠` (U+26A0)
+  terminaba en el carácter de reemplazo del motor. Ahora la negrita incluye las
+  mismas fuentes de respaldo que el texto normal y `Hack` como último recurso.
+- **Emojis modernos que se veían como `◻`** (`A-47`): el subconjunto de
+  `NotoEmoji` que trae `egui` solo cubre 887 puntos de código y no incluye
+  emojis posteriores a 2016 (`🧡`, `🦐`). Se incluye la fuente **Noto Emoji
+  monocroma** completa (1512 puntos, SIL OFL 1.1) como respaldo.
+- **Cuadrado después de `✈`** (`A-48`): el selector de variación `U+FE0F` no se
+  considera invisible en `epaint` y se dibujaba con el carácter de reemplazo.
+  Al dibujar se normaliza a un espacio de ancho cero.
+- **Símbolos tipográficos corruptos en Windows-1252** (`A-45`): los bytes
+  `0x80–0x9F` se convertían en caracteres de control en lugar de `€`, comillas
+  tipográficas, guiones o `…`. Se decodifican con la tabla de Windows-1252; los
+  cinco bytes no asignados se muestran con el indicador `◻`.
+
+### Added
+
+- **Detección de UTF-16 sin BOM** por heurística de bytes nulos y descarte de la
+  BOM UTF-8, que ya no aparece ni afecta a la primera línea.
+- **Cobertura de glifos** verificada por pruebas: latín compuesto y descompuesto,
+  griego, cirílico, símbolos matemáticos, flechas, caracteres de caja y emojis
+  monocromos se dibujan con las fuentes incluidas en el binario.
+- **Carga de fuentes CJK del sistema** en tiempo de ejecución y solo cuando el
+  documento las necesita, para no penalizar el arranque con texto latino.
+- **Indicador único de carácter no disponible** (`◻`) sin errores ni cierres.
+- **Fichero de prueba** `tests/fixtures/unicode.md` con una sección por categoría
+  y otra separada de limitaciones conocidas.
+- **Fuente de emoji incluida**: `resources/lightmd-emoji.ttf` (Noto Emoji
+  monocroma, 885 KB) con su licencia en `resources/lightmd-emoji-OFL.txt`.
+
+### Changed
+
+- La versión aparece en el título de la ventana (`LightMD Viewer 0.8.1`), en
+  `Cargo.toml`/`Cargo.lock` y en este registro.
+
+### Known limitations
+
+- Escrituras de derecha a izquierda, índicas y tailandés; emojis en color;
+  codificaciones de Asia oriental anteriores a Unicode.
+- CJK depende de una fuente CJK instalada en el sistema.
+- Las secuencias de emoji con unión se dibujan por componentes, las banderas como
+  letras regionales, los modificadores de tono como `◻` y los símbolos ausentes
+  de las fuentes incluidas (por ejemplo `✘`) como `◻`.
+
 ## [0.8.0] - 2026-12-08
 
 Tercera entrega de la fase de mantenimiento (spec `008-commonmark-gfm-parser`):

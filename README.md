@@ -2,7 +2,7 @@
 
 Visor Markdown ultraligero y nativo construido en **Rust** con **`egui` / `eframe`**.
 
-**Versión actual: [`v0.8.0`](https://github.com/calajose/lightmd/releases/tag/v0.8.0)**
+**Versión actual: [`v0.8.1`](https://github.com/calajose/lightmd/releases/tag/v0.8.1)**
 — ver el [CHANGELOG](./CHANGELOG.md) para el detalle de cada entrega.
 
 El **mismo código fuente** compila para Linux (Wayland y X11) y para Windows, ambos en
@@ -290,6 +290,40 @@ lightmd --debug informe.md
 > solo elige el backend de ventanas; el resto de funciones no cambia. Si no hay
 > `DISPLAY` disponible, LightMD avisa y mantiene Wayland.
 
+## Visualización de caracteres y limitaciones conocidas
+
+Desde la **0.8.1** LightMD dibuja con las fuentes incluidas en el propio binario
+el texto latino (compuesto y descompuesto), los símbolos tipográficos y
+matemáticos, las flechas, los caracteres de caja, el griego, el cirílico y los
+emojis monocromos (incluida la fuente **Noto Emoji** completa, de 1512 puntos de
+código, en `resources/lightmd-emoji.ttf`). Los selectores de variación como
+`U+FE0F` (el de `✈️`) ya no dejan un cuadrado. La codificación se detecta
+automáticamente (UTF-8 con y sin BOM, UTF-16 con y sin BOM, y Windows-1252).
+
+El fichero [`tests/fixtures/unicode.md`](./tests/fixtures/unicode.md) reúne una
+sección por categoría para comprobarlo en Linux y Windows.
+
+**Limitaciones conocidas** (fuera de alcance de la 0.8.1):
+
+- Escrituras que requieren composición compleja o escritura de derecha a
+  izquierda: árabe, hebreo, escrituras índicas y tailandés.
+- Emojis en color: se dibujan en monocromo.
+- Codificaciones de Asia oriental anteriores a Unicode.
+- **CJK** (chino, japonés y coreano): se dibuja con una fuente CJK **del
+  sistema** cargada en tiempo de ejecución. Si el equipo no tiene ninguna
+  instalada, esos caracteres se muestran como `◻` y el resto del documento se ve
+  con normalidad.
+- **Secuencias de emoji con unión** (por ejemplo `👨‍👩‍👧`): se dibujan como sus
+  componentes separados.
+- **Banderas** (`🇪🇸`): se ven como sus dos letras regionales, no como bandera.
+- **Modificadores de tono** (`👍🏽`): el tono se muestra como `◻`.
+- **Marcas combinadas**: el acento se dibuja a continuación de su letra base, sin
+  superponerse.
+- Símbolos que no están en las fuentes incluidas (por ejemplo `✘`) se muestran
+  con el indicador `◻`.
+
+Ninguno de estos casos produce errores ni cierra la aplicación.
+
 ## Ejecutar tests
 
 ```bash
@@ -299,6 +333,9 @@ cargo test
 ## Licencia y documentación privada
 
 - El código fuente se distribuye bajo la [Licencia MIT](./LICENSE).
+- Las fuentes incluidas en el binario conservan su propia licencia: Open Sans
+  ([SIL OFL 1.1](./resources/lightmd-bold-OFL.txt)) para la negrita y Noto Emoji
+  ([SIL OFL 1.1](./resources/lightmd-emoji-OFL.txt)) para los emojis.
 - La licencia se aplica exclusivamente al código fuente y a los materiales incluidos expresamente en la distribución pública del proyecto.
 - Las especificaciones internas del proyecto y la documentación privada de desarrollo no se incluyen en la distribución pública y no están cubiertas por esta licencia.
 

@@ -1,6 +1,7 @@
 //! Interfaz gráfica nativa de LightMD Viewer construida con egui / eframe.
 
 use crate::diagnostics;
+use crate::fonts;
 use crate::parser::{inline_visible_text, parse_markdown, slugify, Block, ColumnAlign, InlineNode};
 use crate::registration::{
     self, PendingLinuxConfirm, RegisterPlanOutcome, RegistrationFeedback, RegistrationState,
@@ -46,6 +47,42 @@ pub fn display_file_name(path: &std::path::Path) -> String {
     path.file_name()
         .map(|n| n.to_string_lossy().to_string())
         .unwrap_or_else(|| path.display().to_string())
+}
+
+/// Título de la ventana con la versión de la aplicación (FR-014 / SC-006).
+pub fn window_title(file_name: &str, version: &str) -> String {
+    format!("{file_name} — {APP_NAME} {version}")
+}
+
+/// Caracteres del documento que no dibuja ninguna de las tres familias
+/// (proporcional, monoespaciada y negrita) y que por tanto deben mostrarse con
+/// el indicador de FR-007. Se calcula una sola vez por documento (FR-013) y
+/// **después** del primer `Context::run`, porque egui no materializa las fuentes
+/// hasta entonces.
+fn collect_missing_chars(
+    ctx: &egui::Context,
+    unique: std::collections::HashSet<char>,
+) -> std::collections::HashSet<char> {
+    let proportional = FontId::proportional(14.0);
+    let monospace = FontId::monospace(14.0);
+    let bold = FontId::new(14.0, FontFamily::Name(BOLD_FONT_FAMILY.into()));
+    let mut missing = std::collections::HashSet::new();
+    for c in unique {
+        if fonts::is_invisible(c) {
+            continue;
+        }
+        let mut probe = [0u8; 4];
+        let slice: &str = c.encode_utf8(&mut probe);
+        let available = ctx.fonts(|f| {
+            f.has_glyphs(&proportional, slice)
+                || f.has_glyphs(&monospace, slice)
+                || f.has_glyphs(&bold, slice)
+        });
+        if !available {
+            missing.insert(c);
+        }
+    }
+    missing
 }
 
 const APP_ICON_PNG: &[u8] = include_bytes!("../resources/lightmd.png");
@@ -160,6 +197,9 @@ pub struct MarkdownViewerApp {
     pub registration_info_modal: Option<(String, String)>,
     /// T065: spans de resaltado por bloque (clave = dirección de `lines`).
     pub highlight_cache: HighlightCache,
+    /// Caracteres únicos del documento y si hay que normalizar invisibles,
+    /// pendientes de resolver en el primer `update` (FR-007, FR-010).
+    pending_chars: Option<(std::collections::HashSet<char>, bool)>,
     toolbar_icon: Option<TextureHandle>,
 }
 
@@ -215,6 +255,7 @@ impl MarkdownViewerApp {
             pending_register_confirm: None,
             registration_info_modal: None,
             highlight_cache: RefCell::new(HashMap::new()),
+            pending_chars: None,
             toolbar_icon,
         };
 
@@ -269,6 +310,16 @@ impl MarkdownViewerApp {
         // ciego que estropeaba las tildes UTF-8 válidas.
         let content = decode_file_bytes(&bytes);
 
+        // FR-002b / FR-013: la fuente CJK del sistema solo se carga si el
+        // documento la necesita. La cobertura de glifos (FR-007) se calcula al
+        // inicio del siguiente `update`, cuando egui ya tiene fuentes.
+        if fonts::contains_cjk(&content) {
+            fonts::load_cjk_fallback(ctx);
+        }
+        let unique: std::collections::HashSet<char> = content.chars().collect();
+        let normalize = fonts::needs_zero_width_fix(&unique);
+        self.pending_chars = Some((unique, normalize));
+
         let started = Instant::now();
         let blocks = parse_markdown(&content);
         let elapsed = started.elapsed();
@@ -289,8 +340,9 @@ impl MarkdownViewerApp {
 
         let file_name = display_file_name(&path);
 
-        ctx.send_viewport_cmd(egui::ViewportCommand::Title(format!(
-            "{file_name} — {APP_NAME}"
+        ctx.send_viewport_cmd(egui::ViewportCommand::Title(window_title(
+            &file_name,
+            crate::VERSION,
         )));
 
         self.status_text = format!(
@@ -2237,6 +2289,11 @@ fn append_text_with_search(
     match_counter: &mut usize,
     palette: &ThemePalette,
 ) {
+    // FR-007 / FR-011: los caracteres sin glifo se dibujan con `◻` sin alterar
+    // el texto de `Block`, que es el que usan la búsqueda y la copia (FR-012).
+    let display = fonts::display_text(text);
+    let text: &str = display.as_ref();
+
     let apply_bold = |fmt: &mut TextFormat| {
         if is_bold && fmt.font_id.family == FontFamily::Proportional {
             // A-14 / FR-014: familia bold embebida en el binario en lugar del
@@ -2488,23 +2545,95 @@ pub fn decode_file_bytes(bytes: &[u8]) -> String {
     if bytes.starts_with(&[0xFE, 0xFF]) {
         return decode_utf16(&bytes[2..], false);
     }
+    // FR-005: la BOM UTF-8 se descarta antes de validar. Con BOM, el contenido
+    // es UTF-8 por definición, aunque tenga bytes dañados.
+    if let Some(rest) = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]) {
+        return String::from_utf8_lossy(rest).into_owned();
+    }
+    // FR-003: UTF-16 sin BOM. Debe comprobarse **antes** de validar UTF-8 porque
+    // el ASCII en UTF-16 (con sus NUL alternos) también es un flujo UTF-8 válido.
+    if looks_like_utf16_without_bom(bytes) {
+        return decode_utf16_lossy(bytes, looks_like_utf16_le(bytes));
+    }
     if let Ok(text) = std::str::from_utf8(bytes) {
         return text.to_string();
     }
-    let (valid_multibyte, has_c1) = scan_utf8(bytes);
-    if valid_multibyte == 0 && !has_c1 {
-        // Sin ninguna secuencia multibyte y sin controles C1: texto histórico
-        // ISO-8859-1 / Windows-1252 (`Canci\xf3n` → `Canción`).
-        bytes.iter().map(|&b| b as char).collect()
-    } else {
-        // UTF-8 dañado: conserva las tildes válidas y sustituye sólo el byte
-        // suelto por U+FFFD (`Canción\xff` → `Canción�`).
-        String::from_utf8_lossy(bytes).into_owned()
+    let (valid_multibyte, _has_c1) = scan_utf8(bytes);
+    if valid_multibyte == 0 {
+        // Sin ninguna secuencia multibyte UTF-8: texto histórico Windows-1252 /
+        // ISO-8859-1 (`Canci\xf3n` → `Canción`). Los bytes 0x80–0x9F son
+        // símbolos de Windows-1252, no controles (A-45 / FR-004).
+        return decode_windows_1252(bytes);
     }
+    // UTF-8 dañado: conserva las tildes válidas y sustituye sólo el byte
+    // suelto por U+FFFD (`Canción\xff` → `Canción�`).
+    String::from_utf8_lossy(bytes).into_owned()
+}
+
+/// Tabla Windows-1252 para `0x80..=0x9F` (FR-004 / A-45). Los cinco bytes no
+/// asignados de la norma (`0x81`, `0x8D`, `0x8F`, `0x90`, `0x9D`) se muestran
+/// con el indicador de carácter no disponible (FR-007), nunca como controles.
+pub const WINDOWS_1252_HIGH: [char; 32] = [
+    '€', '◻', '‚', 'ƒ', '„', '…', '†', '‡', 'ˆ', '‰', 'Š', '‹', 'Œ', '◻', 'Ž', '◻', '◻', '‘', '’',
+    '“', '”', '•', '–', '—', '˜', '™', 'š', '›', 'œ', '◻', 'ž', 'Ÿ',
+];
+
+fn decode_windows_1252(bytes: &[u8]) -> String {
+    bytes
+        .iter()
+        .map(|&b| match b {
+            0x80..=0x9F => WINDOWS_1252_HIGH[(b - 0x80) as usize],
+            _ => b as char,
+        })
+        .collect()
+}
+
+/// Heurística de UTF-16 sin BOM: en las primeras 64 muestras, la mitad par o la
+/// impar del flujo debe ser casi toda nula (el byte alto de cada unidad).
+fn looks_like_utf16_without_bom(bytes: &[u8]) -> bool {
+    let sample = bytes.len().min(64) & !1;
+    if sample < 4 {
+        return false;
+    }
+    let pairs = sample / 2;
+    let (mut zeros_even, mut zeros_odd) = (0usize, 0usize);
+    for i in 0..pairs {
+        if bytes[i * 2] == 0 {
+            zeros_even += 1;
+        }
+        if bytes[i * 2 + 1] == 0 {
+            zeros_odd += 1;
+        }
+    }
+    let threshold = pairs * 3 / 4;
+    (zeros_even >= threshold) != (zeros_odd >= threshold)
+}
+
+fn looks_like_utf16_le(bytes: &[u8]) -> bool {
+    let sample = bytes.len().min(64) & !1;
+    let mut zeros_odd = 0usize;
+    for i in 0..sample / 2 {
+        if bytes[i * 2 + 1] == 0 {
+            zeros_odd += 1;
+        }
+    }
+    zeros_odd * 2 >= sample / 2
+}
+
+/// Decodifica UTF-16 sin marca, aceptando longitud impar o sustitutos sueltos.
+fn decode_utf16_lossy(bytes: &[u8], little_endian: bool) -> String {
+    let usable = bytes.len() & !1;
+    decode_utf16(&bytes[..usable], little_endian)
 }
 
 impl eframe::App for MarkdownViewerApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        // FR-007: cobertura de glifos del documento recién abierto. Se hace aquí
+        // porque egui no expone fuentes antes del primer `run`.
+        if let Some((chars, normalize)) = self.pending_chars.take() {
+            fonts::set_display_state(collect_missing_chars(ctx, chars), normalize);
+        }
+
         self.handle_shortcuts(ctx);
 
         // FR-013–FR-015: arrastre de ficheros sobre la ventana.
@@ -2705,6 +2834,56 @@ mod tests {
     }
 
     #[test]
+    fn test_decode_file_bytes_strips_utf8_bom() {
+        // FR-005: la BOM UTF-8 no debe aparecer ni afectar al encabezado.
+        let mut bytes = vec![0xEF, 0xBB, 0xBF];
+        bytes.extend_from_slice("# Título\n".as_bytes());
+        assert_eq!(decode_file_bytes(&bytes), "# Título\n");
+    }
+
+    #[test]
+    fn test_decode_file_bytes_utf16_without_bom() {
+        // FR-003: el texto ASCII en UTF-16 también es UTF-8 válido, así que la
+        // heurística debe ejecutarse antes que la validación UTF-8.
+        let le: Vec<u8> = "# Hola"
+            .encode_utf16()
+            .flat_map(|u| u.to_le_bytes())
+            .collect();
+        assert_eq!(decode_file_bytes(&le), "# Hola");
+
+        let be: Vec<u8> = "# Hola"
+            .encode_utf16()
+            .flat_map(|u| u.to_be_bytes())
+            .collect();
+        assert_eq!(decode_file_bytes(&be), "# Hola");
+    }
+
+    #[test]
+    fn test_decode_file_bytes_utf8_with_isolated_nul_is_not_utf16() {
+        // Un NUL suelto en UTF-8 no cumple el patrón de UTF-16 sin BOM.
+        let bytes = b"texto\0 plano".to_vec();
+        assert_eq!(decode_file_bytes(&bytes), "texto\u{0000} plano");
+        assert!(!looks_like_utf16_without_bom(&bytes));
+    }
+
+    #[test]
+    fn test_decode_windows_1252_high_range_symbols() {
+        // A-45 / FR-004: 0x80–0x9F debe dar símbolos, no controles.
+        assert_eq!(
+            decode_file_bytes(b"\x80 \x93citas\x94 \x97 \x85"),
+            "€ “citas” — …"
+        );
+    }
+
+    #[test]
+    fn test_decode_windows_1252_unassigned_bytes_use_indicator() {
+        // Edge case del spec: los bytes no asignados se señalan, no son control.
+        let text = decode_file_bytes(b"a\x81b\x8dc\x90d");
+        assert_eq!(text, "a◻b◻c◻d");
+        assert!(!text.chars().any(|c| ('\u{0080}'..='\u{009F}').contains(&c)));
+    }
+
+    #[test]
     fn test_heading_anchors_map_slugs_to_block_indices() {
         // A-03 / FR-003: cada encabezado aporta su slug GFM.
         let blocks = parse_markdown("# Instalación rápida\n\ntexto\n\n## Uso\n");
@@ -2795,6 +2974,63 @@ mod tests {
             .count();
         assert_eq!(yellow, 2);
         assert_eq!(job_text(&job), "aa bb aa cc aa");
+    }
+
+    #[test]
+    fn test_missing_char_renders_indicator_but_text_is_preserved() {
+        // FR-007 / FR-012 / T044: en pantalla se ve `◻`, pero el texto del
+        // documento (el que copian los botones) conserva el carácter original.
+        let nodes = parse_inline("a\u{E000}b");
+        let original = inline_visible_text(&nodes);
+        let mut missing = std::collections::HashSet::new();
+        missing.insert('\u{E000}');
+        fonts::set_missing_chars(missing);
+
+        let palette = ThemePalette::light();
+        let fmt = TextFormat::default();
+        let mut job = LayoutJob::default();
+        let mut counter = 0usize;
+        append_text_with_search(&mut job, &original, &fmt, false, "", None, &mut counter, &palette);
+
+        assert_eq!(job_text(&job), "a◻b");
+        assert_eq!(original, "a\u{E000}b", "el texto de Block no se altera");
+        fonts::set_missing_chars(Default::default());
+    }
+
+    #[test]
+    fn test_search_highlight_survives_missing_substitution() {
+        // FR-011 / G2: la sustitución 1:1 no desplaza el resaltado de búsqueda.
+        let mut missing = std::collections::HashSet::new();
+        missing.insert('\u{E000}');
+        fonts::set_missing_chars(missing);
+
+        let palette = ThemePalette::light();
+        let fmt = TextFormat::default();
+        let mut job = LayoutJob::default();
+        let mut counter = 0usize;
+        append_text_with_search(
+            &mut job,
+            "a\u{E000}b",
+            &fmt,
+            false,
+            "b",
+            Some(0),
+            &mut counter,
+            &palette,
+        );
+        assert_eq!(counter, 1);
+        assert_eq!(job_text(&job), "a◻b");
+        assert_eq!(sections_with_bg(&job, palette.search_current_bg), vec!["b"]);
+        fonts::set_missing_chars(Default::default());
+    }
+
+    #[test]
+    fn test_window_title_includes_version() {
+        // FR-014 / SC-006: la versión consta en el título de la ventana.
+        let title = window_title("README.md", "0.8.1");
+        assert!(title.contains("README.md"));
+        assert!(title.contains(APP_NAME));
+        assert!(title.contains("0.8.1"));
     }
 
     #[test]
