@@ -1,0 +1,16 @@
+===TEXT===
+Resaltado
+fn main() {
+    let x: u32 = 42; // nota
+    println!("hola");
+}
+def saluda(nombre):
+    return f"Hola {nombre}"  # comentario
+SELECT id, nombre FROM users WHERE activo = 1;
+{"clave": true, "valor": 3.14}
+esto no se resalta
+lenguaje vacío
+#!/bin/bash
+echo "hola" # comentario
+===LINKS===
+===NOTES===

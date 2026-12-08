@@ -5,16 +5,69 @@ and this project adheres to [Semantic Versioning][semver].
 [keepachangelog]: https://keepachangelog.com/
 [semver]: https://semver.org/
 ## [Unreleased]
-## [0.7.0] - 2026-12-05
-## [0.7.1] - 2026-12-06
+
+## [0.8.0] - 2026-12-08
+
+Tercera entrega de la fase de mantenimiento (spec `008-commonmark-gfm-parser`):
+compatibilidad **CommonMark/GFM** con un parser propio, sin dependencias nuevas.
+Cierra las anomalías **A-36 a A-44** registradas en el repositorio de
+especificaciones antes de tocar el código.
 
 ### Added
 
-- **Anomalías A-36 a A-44 registradas** en el registro append-only del repositorio de especificaciones.
-- **74 tasks** de la feature `008-commonmark-gfm-parser` marcadas como completadas.
-- **Build y tests**: `cargo build` sin warnings, 97 tests unitarias + 6 binarias pasando.
-- **Checklist**: Feature 008 checklist 16/16 PASS.
-- **Prerequisites**: Verificación de prerequisites y registro de anomalies completado.
+- **Enlaces e imágenes de referencia** (`FR-001`…`FR-003`): `[texto][id]`,
+  `[texto][]`, `[texto]` y `![alt][id]` resuelven contra definiciones
+  `[id]: destino "título"` situadas en cualquier punto del documento, que dejan
+  de mostrarse como texto. Identificadores insensibles a mayúsculas y espacios.
+- **Autolinks** (`FR-004`…`FR-006`): `<https://…>`, `<mailto:…>`, `<correo>` y las
+  formas planas `http://`, `https://`, `www.` (con `http://` añadido) y correos,
+  con recorte de puntuación final, paréntesis balanceados y sin crear enlaces
+  dentro de código, destinos ni etiquetas.
+- **Énfasis anidado y tachado GFM** (`FR-010`, `FR-014`): `***x***`,
+  `**a *b* c**`, `~~x~~` y `~x~`, con la regla intraword de `_` (A-12) intacta.
+- **Code spans con runs de acentos** (`FR-012`, `FR-013`) y **entidades HTML**
+  nominales/numéricas (`FR-016`); las desconocidas quedan literales.
+- **Párrafos multilínea y saltos duros** (`FR-019`, `FR-020`): líneas
+  consecutivas forman un solo párrafo; `␠␠` y `\` finales producen salto duro.
+- **Listas y citas contenedoras** (`FR-022`…`FR-024`): elementos multilínea con
+  sublistas, listas `1)` con número inicial, citas con cualquier bloque interno y
+  anidamiento `>>`, además de **código indentado** con 4 espacios o tabulador.
+- **Tablas GFM robustas** (`FR-027`…`FR-032`): `\|` literal, barras dentro de
+  code spans, formato inline en celdas y alineación tomada del primer separador.
+- **Notas al pie** (`FR-033`…`FR-037`): `[^id]` y `[^id]: …` con párrafos de
+  continuación, numeración por primera referencia, sección final y `↩` de vuelta;
+  las notas se indexan en la búsqueda.
+- **Resaltado de sintaxis propio** (`FR-038`…`FR-042`) en `src/highlight.rs` para
+  Rust, Python, JavaScript/TypeScript, JSON, TOML, YAML, shell, C/C++, HTML/CSS,
+  SQL y Markdown, con paleta clara/oscura y caché de 256 entradas; los lenguajes
+  desconocidos y los bloques de más de 2.000 líneas o 200 KB se ven planos.
+- **Suite de conformidad** (`tests/conformance.rs`, `tests/fixtures/`) con más de
+  150 casos y **resiliencia** (`tests/resilience.rs`): 10.000 entradas
+  malformadas deterministas, anidamiento de 10.000 niveles, líneas de 1 MB,
+  documentos truncados y los topes de notas/referencias.
+
+### Changed
+
+- El parser se reparte en `src/inline.rs` (motor inline), `src/block.rs` (motor
+  de bloques) y `src/highlight.rs` (resaltado), manteniendo `src/parser.rs` como
+  fachada pública.
+- El **HTML** de bloque y en línea se muestra como texto literal, conservando su
+  contenido.
+- El **cierre de cerca** acepta la misma marca con longitud igual o mayor que la
+  de apertura y sin texto adicional.
+- Los límites de seguridad no cambian: `MAX_FILE_BYTES` (8 MB),
+  `MAX_TABLE_ROWS` (500), `MAX_SEARCH_MATCHES` (2.000), zoom `[0,7, 2,0]`,
+  10.000 notas y 10.000 referencias por documento.
+
+### Limitaciones conocidas
+
+- Las **listas de tareas siguen siendo de solo lectura** (`FR-048`): el documento
+  abierto nunca se modifica.
+- **Arrastrar y soltar en Wayland nativo:** `winit 0.30` (la versión que fija
+  `eframe 0.31`) solo emite eventos de ficheros arrastrados en X11. Arranca con
+  `LIGHTMD_BACKEND=x11` para usar X11/XWayland, donde sí funciona.
+
+## [0.7.0] - 2026-12-05
 
 Entrega centrada en la fidelidad Markdown, la apertura por arrastre y la
 asociación de LightMD como visor por defecto (spec

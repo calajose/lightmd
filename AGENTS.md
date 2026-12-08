@@ -74,7 +74,7 @@ Visor Markdown nativo de 64 bits en Rust (`egui`/`eframe` 0.31 con `glow`, `wayl
 - `src/parser.rs`: parser Markdown propio, línea a línea, sin crates de Markdown externos y sin dependencias de GUI.
   - **No normaliza tabuladores**: el `\t` se conserva literal en los bloques de código y cuenta como **1 nivel** (2 columnas) en listas y tareas (A-11).
   - No soporta formato inline anidado (p. ej. negrita dentro de cursiva). Las líneas `>` consecutivas **sí** se agrupan en un único `Block::Quote` (con `InlineNode::Text("\n")` entre líneas) y `>>` se anida (A-27).
-  - `_`/`__` sólo abren énfasis en frontera no alfanumérica: `mi_variable_larga` es texto literal (A-12). El cierre de fence exige la línea exacta ` ``` `.
+  - `_`/`__` sólo abren énfasis en frontera no alfanumérica: `mi_variable_larga` es texto literal (A-12). El cierre de fence exige la misma marca, longitud ≥ apertura y sin texto adicional.
   - `Block::searchable_text()` define el texto plano exacto sobre el que busca `Ctrl+F`: **sin** el nombre del lenguaje del fence, sólo las filas visibles de tabla (`take(MAX_TABLE_ROWS)`) y uniendo celdas con `"\n"` (A-08).
 - `src/viewer.rs`: estado y renderizado en un único surface de `eframe` (0 sub-ventanas X11).
   - **Límites hardcodeados:** `MAX_FILE_BYTES = 8_000_000` (archivos > 8 MB piden confirmación modal antes de leerse), `MAX_TABLE_ROWS = 500` (filas adicionales se truncan mostrando `… y N filas más`), `MAX_SEARCH_MATCHES = 2000`, `MIN_COL_PX = 68.0`, `MAX_COL_PX = 420.0`, zoom `[0.7, 2.0]`.

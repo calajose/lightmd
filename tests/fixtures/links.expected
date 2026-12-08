@@ -1,0 +1,23 @@
+===TEXT===
+Enlaces y autolinks
+completa y colapsada y abreviada.
+Una [referencia rota][no-existe] queda literal.
+Imagen de referencia: 🖼 [diagrama].
+Autolinks entre ángulos: https://a.example, soporte@ejemplo.org y mailto:ventas@ejemplo.org.
+Autolinks planos: https://b.example/fin. y (ver www.c.example) y escribe a persona@ejemplo.org.
+Dentro de código no hay autolink: https://no.example.
+Dentro de una etiqueta tampoco: https://etiqueta.example.
+Enlace relativo al manual: otro y ancla arriba.
+===LINKS===
+https://ejemplo.org/manual
+https://ejemplo.org/colapsada
+https://ejemplo.org/abreviada
+https://a.example
+mailto:soporte@ejemplo.org
+mailto:ventas@ejemplo.org
+https://b.example/fin
+http://www.c.example
+https://destino.example
+regression.md
+#enlaces-y-autolinks
+===NOTES===

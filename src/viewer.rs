@@ -14,6 +14,8 @@ use egui::{
     Align, Color32, CornerRadius, FontFamily, FontId, Key, Margin, Modifiers, Pos2, Rect, RichText,
     ScrollArea, Sense, Shape, Stroke, TextureHandle, TextureOptions, Ui, Vec2,
 };
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::fs;
 use std::path::PathBuf;
 use std::time::Instant;
@@ -28,6 +30,10 @@ pub const MIN_COL_PX: f32 = 68.0;
 pub use crate::parser::MAX_TABLE_ROWS;
 pub const MAX_FILE_BYTES: u64 = 8_000_000;
 pub const MAX_SEARCH_MATCHES: usize = 2000;
+/// T065 / data-model.md §5: máximo de bloques con spans en caché.
+pub const MAX_HIGHLIGHT_CACHE: usize = 256;
+
+type HighlightCache = RefCell<HashMap<usize, Vec<crate::highlight::Span>>>;
 
 /// Rango de zoom (A-15 / FR-015): fuente única de verdad para el `clamp`.
 pub const ZOOM_MIN: f32 = 0.7;
@@ -140,12 +146,20 @@ pub struct MarkdownViewerApp {
     pub heading_anchors: Vec<(String, usize)>,
     /// A-03 / FR-003: bloque al que desplazar el scroll en el siguiente frame.
     pub pending_scroll_to_block: Option<usize>,
+    /// FR-035/T058: primer bloque (nivel superior) que referencia cada nota.
+    pub footnote_ref_blocks: HashMap<String, usize>,
+    /// FR-035/T058: número visible por identificador de nota.
+    pub footnote_numbers: HashMap<String, usize>,
+    /// T058: bloque de la sección final de notas, para el enlace `↩`.
+    pub footnote_section_block: Option<usize>,
     /// FR-007: caché perezosa del estado de registro para el menú «Opciones».
     pub registration_state: Option<RegistrationState>,
     /// FR-008: confirmación pendiente en Linux antes de reemplazar otro visor.
     pub pending_register_confirm: Option<PendingLinuxConfirm>,
     /// FR-011: modal informativo (errores o instrucciones de Windows).
     pub registration_info_modal: Option<(String, String)>,
+    /// T065: spans de resaltado por bloque (clave = dirección de `lines`).
+    pub highlight_cache: HighlightCache,
     toolbar_icon: Option<TextureHandle>,
 }
 
@@ -194,9 +208,13 @@ impl MarkdownViewerApp {
             pending_large_file: None,
             heading_anchors: Vec::new(),
             pending_scroll_to_block: None,
+            footnote_ref_blocks: HashMap::new(),
+            footnote_numbers: HashMap::new(),
+            footnote_section_block: None,
             registration_state: None,
             pending_register_confirm: None,
             registration_info_modal: None,
+            highlight_cache: RefCell::new(HashMap::new()),
             toolbar_icon,
         };
 
@@ -284,7 +302,13 @@ impl MarkdownViewerApp {
         self.current_file = Some(path);
         // A-03 / FR-003: anclas de los encabezados para los enlaces `#sección`.
         self.heading_anchors = build_heading_anchors(&blocks);
+        let (footnote_refs, footnote_numbers, footnote_section) =
+            collect_footnote_metadata(&blocks);
+        self.footnote_ref_blocks = footnote_refs;
+        self.footnote_numbers = footnote_numbers;
+        self.footnote_section_block = footnote_section;
         self.blocks = blocks;
+        self.highlight_cache.borrow_mut().clear();
         self.pending_scroll_to_block = None;
         self.search_matches.clear();
         self.search_index = None;
@@ -431,6 +455,20 @@ impl MarkdownViewerApp {
     }
 
     pub fn open_link(&mut self, ctx: &egui::Context, target: &str) {
+        // T058: enlaces internos de ida y vuelta de las notas al pie.
+        if let Some(id) = target.strip_prefix("#fn:") {
+            self.pending_scroll_to_block = if self.footnote_numbers.contains_key(id) {
+                self.footnote_section_block
+            } else {
+                None
+            };
+            return;
+        }
+        if let Some(id) = target.strip_prefix("#fnref:") {
+            self.pending_scroll_to_block = self.footnote_ref_blocks.get(id).copied();
+            return;
+        }
+
         if target.starts_with("http://")
             || target.starts_with("https://")
             || target.starts_with("mailto:")
@@ -845,6 +883,7 @@ impl MarkdownViewerApp {
         let scroll_to_match = self.scroll_to_match;
         // A-03 / FR-003: bloque pendiente de ancla; se consume en este frame.
         let scroll_to_block = self.pending_scroll_to_block;
+        let highlight_cache = &self.highlight_cache;
 
         ScrollArea::vertical()
             .id_salt("main_document_scroll")
@@ -869,263 +908,31 @@ impl MarkdownViewerApp {
                             // compartido por todos los nodos y celdas que lo forman.
                             let mut match_counter = 0usize;
 
-                            match block {
-                                Block::Blank => {
-                                    if !last_was_blank {
-                                        ui.add_space(6.0 * zoom);
-                                        last_was_blank = true;
-                                    }
-                                    continue;
-                                }
-                                Block::HorizontalRule => {
-                                    ui.add_space(8.0 * zoom);
-                                    let avail_w = ui.available_width();
-                                    let (rect, _) = ui.allocate_exact_size(
-                                        Vec2::new(avail_w, 2.0),
-                                        Sense::hover(),
-                                    );
-                                    ui.painter().line_segment(
-                                        [rect.left_center(), rect.right_center()],
-                                        Stroke::new(1.2, palette.table_border),
-                                    );
-                                    ui.add_space(8.0 * zoom);
-                                }
-                                Block::Heading { level, inline } => {
-                                    let (size, top_space, bottom_space) = match level {
-                                        1 => (25.0 * zoom, 14.0 * zoom, 8.0 * zoom),
-                                        2 => (20.5 * zoom, 12.0 * zoom, 6.0 * zoom),
-                                        3 => (17.0 * zoom, 10.0 * zoom, 4.0 * zoom),
-                                        4 => (15.0 * zoom, 8.0 * zoom, 3.0 * zoom),
-                                        _ => (14.0 * zoom, 6.0 * zoom, 2.0 * zoom),
-                                    };
-                                    // A-13 / FR-013: el margen superior del
-                                    // encabezado se aplica siempre; la línea
-                                    // en blanco previa sólo lo añade, nunca lo
-                                    // sustituye.
-                                    ui.add_space(top_space);
-                                    let resp = render_inline_content(
-                                        ui,
-                                        inline,
-                                        size,
-                                        true,
-                                        palette,
-                                        &active_query,
-                                        active_occurrence,
-                                        &mut match_counter,
-                                        &mut clicked_link,
-                                    );
-                                    if (is_active_block && scroll_to_match) || scroll_to_block == Some(block_idx) {
-                                        resp.scroll_to_me(Some(Align::Center));
-                                    }
-                                    if *level <= 2 {
-                                        let avail_w = ui.available_width();
-                                        let (rect, _) = ui.allocate_exact_size(
-                                            Vec2::new(avail_w, 3.0),
-                                            Sense::hover(),
-                                        );
-                                        ui.painter().line_segment(
-                                            [rect.left_center(), rect.right_center()],
-                                            Stroke::new(1.0, palette.table_border),
-                                        );
-                                    }
-                                    ui.add_space(bottom_space);
-                                }
-                                Block::Paragraph { inline } => {
-                                    let resp = render_inline_content(
-                                        ui,
-                                        inline,
-                                        14.5 * zoom,
-                                        false,
-                                        palette,
-                                        &active_query,
-                                        active_occurrence,
-                                        &mut match_counter,
-                                        &mut clicked_link,
-                                    );
-                                    if (is_active_block && scroll_to_match) || scroll_to_block == Some(block_idx) {
-                                        resp.scroll_to_me(Some(Align::Center));
-                                    }
-                                    ui.add_space(3.0 * zoom);
-                                }
-                                Block::Quote { inline } => {
-                                    let frame_resp = egui::Frame::NONE
-                                        .fill(palette.quote_bg)
-                                        .corner_radius(CornerRadius::same(4))
-                                        .inner_margin(Margin {
-                                            left: 14,
-                                            right: 12,
-                                            top: 6,
-                                            bottom: 6,
-                                        })
-                                        .show(ui, |ui| {
-                                            render_inline_content(
-                                                ui,
-                                                inline,
-                                                14.0 * zoom,
-                                                false,
-                                                palette,
-                                                &active_query,
-                                                active_occurrence,
-                                                &mut match_counter,
-                                                &mut clicked_link,
-                                            );
-                                        });
-                                    let r = frame_resp.response.rect;
-                                    ui.painter().rect_filled(
-                                        Rect::from_min_max(
-                                            r.min,
-                                            Pos2::new(r.min.x + 4.0, r.max.y),
-                                        ),
-                                        CornerRadius::same(2),
-                                        palette.quote_bar,
-                                    );
-                                    if (is_active_block && scroll_to_match) || scroll_to_block == Some(block_idx) {
-                                        frame_resp.response.scroll_to_me(Some(Align::Center));
-                                    }
-                                    ui.add_space(4.0 * zoom);
-                                }
-                                Block::Task {
-                                    checked,
-                                    inline,
-                                    level,
-                                } => {
-                                    let resp = ui.horizontal_top(|ui| {
-                                        // A-09 / FR-009: la sangría de la
-                                        // subtarea escala igual que en listas.
-                                        ui.add_space(
-                                            (8.0 + (*level as f32) * 18.0) * zoom,
-                                        );
-                                        let icon = if *checked { "☑" } else { "☐" };
-                                        let color = if *checked {
-                                            palette.link_fg
-                                        } else {
-                                            palette.muted_fg
-                                        };
-                                        ui.label(
-                                            RichText::new(icon)
-                                                .size(15.0 * zoom)
-                                                .color(color),
-                                        );
-                                        render_inline_content(
-                                            ui,
-                                            inline,
-                                            14.5 * zoom,
-                                            false,
-                                            palette,
-                                            &active_query,
-                                            active_occurrence,
-                                            &mut match_counter,
-                                            &mut clicked_link,
-                                        );
-                                    });
-                                    if (is_active_block && scroll_to_match) || scroll_to_block == Some(block_idx) {
-                                        resp.response.scroll_to_me(Some(Align::Center));
-                                    }
-                                    ui.add_space(2.0 * zoom);
-                                }
-                                Block::Unordered { level, inline } => {
-                                    let bullet = match level % 3 {
-                                        0 => "•",
-                                        1 => "◦",
-                                        _ => "▪",
-                                    };
-                                    let resp = ui.horizontal_top(|ui| {
-                                        ui.add_space((8.0 + (*level as f32) * 18.0) * zoom);
-                                        ui.label(
-                                            RichText::new(bullet)
-                                                .size(14.5 * zoom)
-                                                .color(palette.link_fg)
-                                                .strong(),
-                                        );
-                                        render_inline_content(
-                                            ui,
-                                            inline,
-                                            14.5 * zoom,
-                                            false,
-                                            palette,
-                                            &active_query,
-                                            active_occurrence,
-                                            &mut match_counter,
-                                            &mut clicked_link,
-                                        );
-                                    });
-                                    if (is_active_block && scroll_to_match) || scroll_to_block == Some(block_idx) {
-                                        resp.response.scroll_to_me(Some(Align::Center));
-                                    }
-                                    ui.add_space(2.0 * zoom);
-                                }
-                                Block::Ordered {
-                                    level,
-                                    index,
-                                    inline,
-                                } => {
-                                    let resp = ui.horizontal_top(|ui| {
-                                        ui.add_space((8.0 + (*level as f32) * 18.0) * zoom);
-                                        ui.label(
-                                            RichText::new(format!("{index}."))
-                                                .size(14.5 * zoom)
-                                                .color(palette.muted_fg)
-                                                .strong(),
-                                        );
-                                        render_inline_content(
-                                            ui,
-                                            inline,
-                                            14.5 * zoom,
-                                            false,
-                                            palette,
-                                            &active_query,
-                                            active_occurrence,
-                                            &mut match_counter,
-                                            &mut clicked_link,
-                                        );
-                                    });
-                                    if (is_active_block && scroll_to_match) || scroll_to_block == Some(block_idx) {
-                                        resp.response.scroll_to_me(Some(Align::Center));
-                                    }
-                                    ui.add_space(2.0 * zoom);
-                                }
-                                Block::CodeBlock { language, lines } => {
-                                    ui.add_space(4.0 * zoom);
-                                    let resp = render_code_block(
-                                        ui,
-                                        block_idx,
-                                        language,
-                                        lines,
-                                        zoom,
-                                        palette,
-                                        &active_query,
-                                        active_occurrence,
-                                        &mut match_counter,
-                                        &mut copied_code,
-                                    );
-                                    if (is_active_block && scroll_to_match) || scroll_to_block == Some(block_idx) {
-                                        resp.scroll_to_me(Some(Align::Center));
-                                    }
+                            if let Block::Blank = block {
+                                if !last_was_blank {
                                     ui.add_space(6.0 * zoom);
+                                    last_was_blank = true;
                                 }
-                                Block::Table {
-                                    headers,
-                                    alignments,
-                                    rows,
-                                } => {
-                                    ui.add_space(6.0 * zoom);
-                                    let resp = render_table_block(
-                                        ui,
-                                        block_idx,
-                                        headers,
-                                        alignments,
-                                        rows,
-                                        zoom,
-                                        palette,
-                                        &active_query,
-                                        active_occurrence,
-                                        &mut match_counter,
-                                        &mut clicked_link,
-                                    );
-                                    if (is_active_block && scroll_to_match) || scroll_to_block == Some(block_idx) {
-                                        resp.scroll_to_me(Some(Align::Center));
-                                    }
-                                    ui.add_space(8.0 * zoom);
+                                continue;
+                            }
+                            let resp = render_block(
+                                ui,
+                                block,
+                                0,
+                                zoom,
+                                palette,
+                                &active_query,
+                                active_occurrence,
+                                &mut match_counter,
+                                &mut clicked_link,
+                                &mut copied_code,
+                                highlight_cache,
+                            );
+                            if (is_active_block && scroll_to_match)
+                                || scroll_to_block == Some(block_idx)
+                            {
+                                if let Some(resp) = resp {
+                                    resp.scroll_to_me(Some(Align::Center));
                                 }
                             }
                             last_was_blank = false;
@@ -1266,7 +1073,6 @@ impl MarkdownViewerApp {
 
 fn render_code_block(
     ui: &mut Ui,
-    block_idx: usize,
     language: &str,
     lines: &[String],
     zoom: f32,
@@ -1275,6 +1081,7 @@ fn render_code_block(
     active_occurrence: Option<usize>,
     match_counter: &mut usize,
     copied_code: &mut bool,
+    highlight_cache: &HighlightCache,
 ) -> egui::Response {
     let code_text = lines.join("\n");
     let frame = egui::Frame::NONE
@@ -1328,7 +1135,7 @@ fn render_code_block(
                 .inner_margin(Margin::symmetric(14, 10))
                 .show(ui, |ui| {
                     ScrollArea::horizontal()
-                        .id_salt(("code_scroll", block_idx))
+                        .id_salt(("code_scroll", lines.as_ptr() as usize))
                         .show(ui, |ui| {
                             // A-05 / FR-005: el código también pasa por
                             // `append_text_with_search`, igual que el resto del
@@ -1342,16 +1149,59 @@ fn render_code_block(
                                 color: palette.fg,
                                 ..Default::default()
                             };
-                            append_text_with_search(
-                                &mut job,
-                                &code_text,
-                                &format,
-                                false,
-                                &query_lower,
-                                active_occurrence,
-                                match_counter,
-                                palette,
-                            );
+                            if !query_lower.is_empty() {
+                                // V-04: el color de búsqueda tiene prioridad
+                                // sobre el color de token.
+                                append_text_with_search(
+                                    &mut job,
+                                    &code_text,
+                                    &format,
+                                    false,
+                                    &query_lower,
+                                    active_occurrence,
+                                    match_counter,
+                                    palette,
+                                );
+                            } else {
+                                let key = lines.as_ptr() as usize;
+                                let spans = {
+                                    let mut cache = highlight_cache.borrow_mut();
+                                    if !cache.contains_key(&key) {
+                                        if cache.len() >= MAX_HIGHLIGHT_CACHE {
+                                            cache.clear();
+                                        }
+                                        let value = crate::highlight::highlight(language, lines)
+                                            .unwrap_or_default();
+                                        cache.insert(key, value);
+                                    }
+                                    cache.get(&key).cloned().unwrap_or_default()
+                                };
+                                if spans.is_empty() {
+                                    job.append(&code_text, 0.0, format);
+                                } else {
+                                    let mut pos = 0usize;
+                                    for span in &spans {
+                                        if span.start > pos {
+                                            job.append(
+                                                &code_text[pos..span.start],
+                                                0.0,
+                                                format.clone(),
+                                            );
+                                        }
+                                        let mut token_format = format.clone();
+                                        token_format.color = token_color(span.kind, palette);
+                                        job.append(
+                                            &code_text[span.start..span.end],
+                                            0.0,
+                                            token_format,
+                                        );
+                                        pos = span.end;
+                                    }
+                                    if pos < code_text.len() {
+                                        job.append(&code_text[pos..], 0.0, format);
+                                    }
+                                }
+                            }
                             ui.add(egui::Label::new(job).extend());
                         });
                 });
@@ -1362,7 +1212,6 @@ fn render_code_block(
 #[allow(clippy::too_many_arguments)]
 fn render_table_block(
     ui: &mut Ui,
-    block_idx: usize,
     headers: &[Vec<InlineNode>],
     alignments: &[ColumnAlign],
     rows: &[Vec<Vec<InlineNode>>],
@@ -1404,7 +1253,7 @@ fn render_table_block(
     let total_table_width: f32 = col_widths.iter().sum();
 
     ScrollArea::horizontal()
-        .id_salt(("table_scroll", block_idx))
+        .id_salt(("table_scroll", headers.as_ptr() as usize))
         .show(ui, |ui| {
             let outer_frame = egui::Frame::NONE
                 .corner_radius(CornerRadius::same(6))
@@ -1617,6 +1466,53 @@ fn render_table_row_cells(
     }
 }
 
+/// Estilo heredado al recorrer nodos inline recursivos (T034).
+#[derive(Debug, Clone, Copy, Default)]
+struct InlineStyle {
+    bold: bool,
+    italic: bool,
+    strike: bool,
+    link: bool,
+}
+
+impl InlineStyle {
+    fn with_bold(self) -> Self {
+        Self { bold: true, ..self }
+    }
+    fn with_italic(self) -> Self {
+        Self { italic: true, ..self }
+    }
+    fn with_strike(self) -> Self {
+        Self { strike: true, ..self }
+    }
+    fn with_link(self) -> Self {
+        Self { link: true, ..self }
+    }
+}
+
+fn image_label(alt: &str) -> String {
+    if alt.is_empty() {
+        "🖼 [img]".to_string()
+    } else {
+        format!("🖼 [{alt}]")
+    }
+}
+
+/// ¿Hay algún nodo clicable en el subárbol? Permite conservar el camino
+/// rápido de una sola `Label` para la mayoría de párrafos.
+fn has_clickable(nodes: &[InlineNode]) -> bool {
+    nodes.iter().any(|node| match node {
+        InlineNode::Link { .. }
+        | InlineNode::Image { .. }
+        | InlineNode::Autolink { .. }
+        | InlineNode::FootnoteRef { .. } => true,
+        InlineNode::Bold(children)
+        | InlineNode::Italic(children)
+        | InlineNode::Strikethrough(children) => has_clickable(children),
+        _ => false,
+    })
+}
+
 #[allow(clippy::too_many_arguments)]
 fn render_inline_content(
     ui: &mut Ui,
@@ -1629,11 +1525,7 @@ fn render_inline_content(
     match_counter: &mut usize,
     clicked_link: &mut Option<String>,
 ) -> egui::Response {
-    let has_links = nodes
-        .iter()
-        .any(|n| matches!(n, InlineNode::Link { .. } | InlineNode::Image { .. }));
-
-    if !has_links {
+    if !has_clickable(nodes) {
         let job = build_layout_job(
             nodes,
             font_size,
@@ -1648,65 +1540,160 @@ fn render_inline_content(
 
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing.x = 0.0;
-        for node in nodes {
-            match node {
-                InlineNode::Link { target, title, .. } => {
-                    // A-05: la etiqueta del enlace se compone con el mismo
-                    // pipeline de resaltado que el resto del texto.
-                    let job = build_layout_job(
-                        std::slice::from_ref(node),
-                        font_size,
-                        force_bold,
-                        palette,
-                        active_query,
-                        active_occurrence,
-                        match_counter,
-                    );
-                    let resp = ui
-                        .add(egui::Label::new(job).sense(Sense::click()))
-                        .on_hover_cursor(egui::CursorIcon::PointingHand)
-                        .on_hover_text(title.as_deref().unwrap_or(target));
-                    if resp.clicked() {
-                        *clicked_link = Some(target.clone());
-                    }
-                }
-                InlineNode::Image { target, title, .. } => {
-                    let job = build_layout_job(
-                        std::slice::from_ref(node),
-                        font_size,
-                        force_bold,
-                        palette,
-                        active_query,
-                        active_occurrence,
-                        match_counter,
-                    );
-                    let resp = ui
-                        .add(egui::Label::new(job).sense(Sense::click()))
-                        .on_hover_cursor(egui::CursorIcon::PointingHand)
-                        .on_hover_text(title.as_deref().unwrap_or(target));
-                    if resp.clicked() {
-                        *clicked_link = Some(target.clone());
-                    }
-                }
-                other => {
-                    let single = std::slice::from_ref(other);
-                    let job = build_layout_job(
-                        single,
-                        font_size,
-                        force_bold,
-                        palette,
-                        active_query,
-                        active_occurrence,
-                        match_counter,
-                    );
-                    ui.add(egui::Label::new(job).wrap());
-                }
-            }
-        }
+        render_inline_clickable(
+            ui,
+            nodes,
+            font_size,
+            InlineStyle {
+                bold: force_bold,
+                ..Default::default()
+            },
+            palette,
+            active_query,
+            active_occurrence,
+            match_counter,
+            clicked_link,
+        );
     })
     .response
 }
 
+#[allow(clippy::too_many_arguments)]
+fn render_inline_clickable(
+    ui: &mut Ui,
+    nodes: &[InlineNode],
+    font_size: f32,
+    style: InlineStyle,
+    palette: &ThemePalette,
+    active_query: &str,
+    active_occurrence: Option<usize>,
+    match_counter: &mut usize,
+    clicked_link: &mut Option<String>,
+) {
+    for node in nodes {
+        match node {
+            InlineNode::Link { target, title, .. } => {
+                let job = build_layout_job_styled(
+                    std::slice::from_ref(node),
+                    font_size,
+                    style,
+                    palette,
+                    active_query,
+                    active_occurrence,
+                    match_counter,
+                );
+                let resp = ui
+                    .add(egui::Label::new(job).sense(Sense::click()))
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                    .on_hover_text(title.as_deref().unwrap_or(target));
+                if resp.clicked() {
+                    *clicked_link = Some(target.clone());
+                }
+            }
+            InlineNode::Autolink { target, .. } => {
+                let job = build_layout_job_styled(
+                    std::slice::from_ref(node),
+                    font_size,
+                    style,
+                    palette,
+                    active_query,
+                    active_occurrence,
+                    match_counter,
+                );
+                let resp = ui
+                    .add(egui::Label::new(job).sense(Sense::click()))
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                    .on_hover_text(target);
+                if resp.clicked() {
+                    *clicked_link = Some(target.clone());
+                }
+            }
+            InlineNode::Image { target, title, .. } => {
+                let job = build_layout_job_styled(
+                    std::slice::from_ref(node),
+                    font_size,
+                    style,
+                    palette,
+                    active_query,
+                    active_occurrence,
+                    match_counter,
+                );
+                let resp = ui
+                    .add(egui::Label::new(job).sense(Sense::click()))
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                    .on_hover_text(title.as_deref().unwrap_or(target));
+                if resp.clicked() {
+                    *clicked_link = Some(target.clone());
+                }
+            }
+            InlineNode::FootnoteRef { id, .. } => {
+                let job = build_layout_job_styled(
+                    std::slice::from_ref(node),
+                    font_size,
+                    style.with_link(),
+                    palette,
+                    active_query,
+                    active_occurrence,
+                    match_counter,
+                );
+                let resp = ui
+                    .add(egui::Label::new(job).sense(Sense::click()))
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                    .on_hover_text("Ir a la nota");
+                if resp.clicked() {
+                    *clicked_link = Some(format!("#fn:{id}"));
+                }
+            }
+            InlineNode::Bold(children) => render_inline_clickable(
+                ui,
+                children,
+                font_size,
+                style.with_bold(),
+                palette,
+                active_query,
+                active_occurrence,
+                match_counter,
+                clicked_link,
+            ),
+            InlineNode::Italic(children) => render_inline_clickable(
+                ui,
+                children,
+                font_size,
+                style.with_italic(),
+                palette,
+                active_query,
+                active_occurrence,
+                match_counter,
+                clicked_link,
+            ),
+            InlineNode::Strikethrough(children) => render_inline_clickable(
+                ui,
+                children,
+                font_size,
+                style.with_strike(),
+                palette,
+                active_query,
+                active_occurrence,
+                match_counter,
+                clicked_link,
+            ),
+            other => {
+                let job = build_layout_job_styled(
+                    std::slice::from_ref(other),
+                    font_size,
+                    style,
+                    palette,
+                    active_query,
+                    active_occurrence,
+                    match_counter,
+                );
+                ui.add(egui::Label::new(job).wrap());
+            }
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 fn build_layout_job(
     nodes: &[InlineNode],
     font_size: f32,
@@ -1716,76 +1703,528 @@ fn build_layout_job(
     active_occurrence: Option<usize>,
     match_counter: &mut usize,
 ) -> LayoutJob {
-    let mut job = LayoutJob::default();
-    let query_lower = active_query.trim().to_lowercase();
-
-    for node in nodes {
-        let mut format = TextFormat {
-            font_id: FontId::new(font_size, FontFamily::Proportional),
-            color: palette.fg,
+    build_layout_job_styled(
+        nodes,
+        font_size,
+        InlineStyle {
+            bold: force_bold,
             ..Default::default()
-        };
+        },
+        palette,
+        active_query,
+        active_occurrence,
+        match_counter,
+    )
+}
 
-        // A-07: lo que se dibuja para una imagen es exactamente `visible_text()`:
-        // `🖼 [alt]`, o `🖼 [img]` cuando el alt está vacío.
-        let image_text;
-        let text: &str = match node {
-            InlineNode::Text(s) => {
-                if force_bold {
-                    format.color = palette.fg;
-                }
-                s.as_str()
-            }
-            InlineNode::Bold(s) => {
-                format.color = palette.fg;
-                s.as_str()
-            }
-            InlineNode::Italic(s) => {
-                format.italics = true;
-                s.as_str()
-            }
-            InlineNode::Strikethrough(s) => {
-                format.strikethrough = Stroke::new(1.2, palette.muted_fg);
-                format.color = palette.muted_fg;
-                s.as_str()
-            }
-            InlineNode::Code(s) => {
-                format.font_id = FontId::new((font_size - 1.0).max(10.0), FontFamily::Monospace);
+#[allow(clippy::too_many_arguments)]
+fn build_layout_job_styled(
+    nodes: &[InlineNode],
+    font_size: f32,
+    style: InlineStyle,
+    palette: &ThemePalette,
+    active_query: &str,
+    active_occurrence: Option<usize>,
+    match_counter: &mut usize,
+) -> LayoutJob {
+    let mut job = LayoutJob::default();
+    append_inline_nodes(
+        &mut job,
+        nodes,
+        font_size,
+        style,
+        palette,
+        active_query,
+        active_occurrence,
+        match_counter,
+    );
+    job
+}
+
+#[allow(clippy::too_many_arguments)]
+fn append_inline_nodes(
+    job: &mut LayoutJob,
+    nodes: &[InlineNode],
+    font_size: f32,
+    style: InlineStyle,
+    palette: &ThemePalette,
+    active_query: &str,
+    active_occurrence: Option<usize>,
+    match_counter: &mut usize,
+) {
+    let query_lower = active_query.trim().to_lowercase();
+    for node in nodes {
+        match node {
+            InlineNode::Text(text) => append_node_text(
+                job,
+                text,
+                font_size,
+                style,
+                palette,
+                &query_lower,
+                active_occurrence,
+                match_counter,
+            ),
+            InlineNode::Bold(children) => append_inline_nodes(
+                job,
+                children,
+                font_size,
+                style.with_bold(),
+                palette,
+                active_query,
+                active_occurrence,
+                match_counter,
+            ),
+            InlineNode::Italic(children) => append_inline_nodes(
+                job,
+                children,
+                font_size,
+                style.with_italic(),
+                palette,
+                active_query,
+                active_occurrence,
+                match_counter,
+            ),
+            InlineNode::Strikethrough(children) => append_inline_nodes(
+                job,
+                children,
+                font_size,
+                style.with_strike(),
+                palette,
+                active_query,
+                active_occurrence,
+                match_counter,
+            ),
+            InlineNode::Code(text) => {
+                let mut format = base_text_format(style, font_size, palette);
+                format.font_id =
+                    FontId::new((font_size - 1.0).max(10.0), FontFamily::Monospace);
                 format.color = palette.inline_code_fg;
                 format.background = palette.inline_code_bg;
-                s.as_str()
+                append_text_with_search(
+                    job,
+                    text,
+                    &format,
+                    style.bold,
+                    &query_lower,
+                    active_occurrence,
+                    match_counter,
+                    palette,
+                );
             }
-            InlineNode::Link { label, .. } => {
-                format.color = palette.link_fg;
-                format.underline = Stroke::new(1.0, palette.link_fg);
-                label.as_str()
-            }
+            InlineNode::Link { children, .. } => append_inline_nodes(
+                job,
+                children,
+                font_size,
+                style.with_link(),
+                palette,
+                active_query,
+                active_occurrence,
+                match_counter,
+            ),
             InlineNode::Image { alt, .. } => {
-                format.color = palette.link_fg;
-                format.underline = Stroke::new(1.0, palette.link_fg);
-                image_text = if alt.is_empty() {
-                    "🖼 [img]".to_string()
-                } else {
-                    format!("🖼 [{alt}]")
-                };
-                image_text.as_str()
+                let text = image_label(alt);
+                append_node_text(
+                    job,
+                    &text,
+                    font_size,
+                    style.with_link(),
+                    palette,
+                    &query_lower,
+                    active_occurrence,
+                    match_counter,
+                );
             }
-        };
-
-        let is_bold = force_bold || matches!(node, InlineNode::Bold(_));
-        append_text_with_search(
-            &mut job,
-            text,
-            &format,
-            is_bold,
-            &query_lower,
-            active_occurrence,
-            match_counter,
-            palette,
-        );
+            InlineNode::Autolink { label, .. } => append_node_text(
+                job,
+                label,
+                font_size,
+                style.with_link(),
+                palette,
+                &query_lower,
+                active_occurrence,
+                match_counter,
+            ),
+            InlineNode::FootnoteRef { number, .. } => {
+                let text = format!("[{number}]");
+                append_node_text(
+                    job,
+                    &text,
+                    font_size,
+                    style.with_link(),
+                    palette,
+                    &query_lower,
+                    active_occurrence,
+                    match_counter,
+                );
+            }
+            InlineNode::Html(text) => append_node_text(
+                job,
+                text,
+                font_size,
+                style,
+                palette,
+                &query_lower,
+                active_occurrence,
+                match_counter,
+            ),
+        }
     }
+}
 
-    job
+#[allow(clippy::too_many_arguments)]
+fn append_node_text(
+    job: &mut LayoutJob,
+    text: &str,
+    font_size: f32,
+    style: InlineStyle,
+    palette: &ThemePalette,
+    query_lower: &str,
+    active_occurrence: Option<usize>,
+    match_counter: &mut usize,
+) {
+    let format = base_text_format(style, font_size, palette);
+    append_text_with_search(
+        job,
+        text,
+        &format,
+        style.bold,
+        query_lower,
+        active_occurrence,
+        match_counter,
+        palette,
+    );
+}
+
+fn base_text_format(style: InlineStyle, font_size: f32, palette: &ThemePalette) -> TextFormat {
+    let mut format = TextFormat {
+        font_id: FontId::new(font_size, FontFamily::Proportional),
+        color: palette.fg,
+        ..Default::default()
+    };
+    if style.italic {
+        format.italics = true;
+    }
+    if style.strike {
+        format.strikethrough = Stroke::new(1.2, palette.muted_fg);
+        format.color = palette.muted_fg;
+    }
+    if style.link {
+        format.color = palette.link_fg;
+        format.underline = Stroke::new(1.0, palette.link_fg);
+    }
+    format
+}
+
+fn token_color(kind: crate::highlight::TokenKind, palette: &ThemePalette) -> Color32 {
+    use crate::highlight::TokenKind;
+    match kind {
+        TokenKind::Keyword => palette.syntax_keyword,
+        TokenKind::Type => palette.syntax_type,
+        TokenKind::Function => palette.syntax_function,
+        TokenKind::String => palette.syntax_string,
+        TokenKind::Number => palette.syntax_number,
+        TokenKind::Comment => palette.syntax_comment,
+        TokenKind::Operator => palette.syntax_operator,
+        TokenKind::Punctuation => palette.syntax_punctuation,
+        TokenKind::Plain => palette.fg,
+    }
+}
+
+/// Renderiza un bloque y, recursivamente, sus contenedores (T039/T040/T055).
+#[allow(clippy::too_many_arguments)]
+fn render_block(
+    ui: &mut Ui,
+    block: &Block,
+    depth: usize,
+    zoom: f32,
+    palette: &ThemePalette,
+    active_query: &str,
+    active_occurrence: Option<usize>,
+    match_counter: &mut usize,
+    clicked_link: &mut Option<String>,
+    copied_code: &mut bool,
+    highlight_cache: &HighlightCache,
+) -> Option<egui::Response> {
+    match block {
+        Block::Blank => {
+            ui.add_space(6.0 * zoom);
+            None
+        }
+        Block::HorizontalRule => {
+            ui.add_space(8.0 * zoom);
+            let avail_w = ui.available_width();
+            let (rect, _) =
+                ui.allocate_exact_size(Vec2::new(avail_w, 2.0), Sense::hover());
+            ui.painter().line_segment(
+                [rect.left_center(), rect.right_center()],
+                Stroke::new(1.2, palette.table_border),
+            );
+            ui.add_space(8.0 * zoom);
+            None
+        }
+        Block::Heading { level, inline } => {
+            let (size, top_space, bottom_space) = match level {
+                1 => (25.0 * zoom, 14.0 * zoom, 8.0 * zoom),
+                2 => (20.5 * zoom, 12.0 * zoom, 6.0 * zoom),
+                3 => (17.0 * zoom, 10.0 * zoom, 4.0 * zoom),
+                4 => (15.0 * zoom, 8.0 * zoom, 3.0 * zoom),
+                _ => (14.0 * zoom, 6.0 * zoom, 2.0 * zoom),
+            };
+            ui.add_space(top_space);
+            let resp = render_inline_content(
+                ui,
+                inline,
+                size,
+                true,
+                palette,
+                active_query,
+                active_occurrence,
+                match_counter,
+                clicked_link,
+            );
+            if *level <= 2 {
+                let avail_w = ui.available_width();
+                let (rect, _) =
+                    ui.allocate_exact_size(Vec2::new(avail_w, 3.0), Sense::hover());
+                ui.painter().line_segment(
+                    [rect.left_center(), rect.right_center()],
+                    Stroke::new(1.0, palette.table_border),
+                );
+            }
+            ui.add_space(bottom_space);
+            Some(resp)
+        }
+        Block::Paragraph { inline } => {
+            let resp = render_inline_content(
+                ui,
+                inline,
+                14.5 * zoom,
+                false,
+                palette,
+                active_query,
+                active_occurrence,
+                match_counter,
+                clicked_link,
+            );
+            ui.add_space(3.0 * zoom);
+            Some(resp)
+        }
+        Block::Quote { blocks } => {
+            let frame_resp = egui::Frame::NONE
+                .fill(palette.quote_bg)
+                .corner_radius(CornerRadius::same(4))
+                .inner_margin(Margin {
+                    left: 14,
+                    right: 12,
+                    top: 6,
+                    bottom: 6,
+                })
+                .show(ui, |ui| {
+                    for child in blocks {
+                        render_block(
+                            ui,
+                            child,
+                            depth,
+                            zoom,
+                            palette,
+                            active_query,
+                            active_occurrence,
+                            match_counter,
+                            clicked_link,
+                            copied_code,
+                            highlight_cache,
+                        );
+                    }
+                });
+            let r = frame_resp.response.rect;
+            ui.painter().rect_filled(
+                Rect::from_min_max(r.min, Pos2::new(r.min.x + 4.0, r.max.y)),
+                CornerRadius::same(2),
+                palette.quote_bar,
+            );
+            ui.add_space(4.0 * zoom);
+            Some(frame_resp.response)
+        }
+        Block::List {
+            ordered,
+            start,
+            tight,
+            items,
+        } => {
+            let mut last_resp: Option<egui::Response> = None;
+            for (item_idx, item) in items.iter().enumerate() {
+                let marker = if let Some(checked) = item.task {
+                    if checked {
+                        "☑".to_string()
+                    } else {
+                        "☐".to_string()
+                    }
+                } else if *ordered {
+                    format!("{}.", start + item_idx as u64)
+                } else {
+                    match depth % 3 {
+                        0 => "•".to_string(),
+                        1 => "◦".to_string(),
+                        _ => "▪".to_string(),
+                    }
+                };
+                let marker_color = if item.task == Some(true) {
+                    palette.link_fg
+                } else if *ordered {
+                    palette.muted_fg
+                } else {
+                    palette.link_fg
+                };
+                let resp = ui
+                    .horizontal_top(|ui| {
+                        ui.add_space((8.0 + depth as f32 * 18.0) * zoom);
+                        ui.label(
+                            RichText::new(marker)
+                                .size(14.5 * zoom)
+                                .color(marker_color)
+                                .strong(),
+                        );
+                        ui.vertical(|ui| {
+                            for child in &item.blocks {
+                                render_block(
+                                    ui,
+                                    child,
+                                    depth + 1,
+                                    zoom,
+                                    palette,
+                                    active_query,
+                                    active_occurrence,
+                                    match_counter,
+                                    clicked_link,
+                                    copied_code,
+                                    highlight_cache,
+                                );
+                            }
+                        });
+                    })
+                    .response;
+                last_resp = Some(resp);
+                if !*tight {
+                    ui.add_space(2.0 * zoom);
+                }
+            }
+            ui.add_space(2.0 * zoom);
+            last_resp
+        }
+        Block::CodeBlock { language, lines } => {
+            ui.add_space(4.0 * zoom);
+            let resp = render_code_block(
+                ui,
+                language,
+                lines,
+                zoom,
+                palette,
+                active_query,
+                active_occurrence,
+                match_counter,
+                copied_code,
+                highlight_cache,
+            );
+            ui.add_space(6.0 * zoom);
+            Some(resp)
+        }
+        Block::Table {
+            headers,
+            alignments,
+            rows,
+        } => {
+            ui.add_space(6.0 * zoom);
+            let resp = render_table_block(
+                ui,
+                headers,
+                alignments,
+                rows,
+                zoom,
+                palette,
+                active_query,
+                active_occurrence,
+                match_counter,
+                clicked_link,
+            );
+            ui.add_space(8.0 * zoom);
+            Some(resp)
+        }
+        Block::Html(html) => {
+            ui.add_space(4.0 * zoom);
+            ui.label(
+                RichText::new(html)
+                    .monospace()
+                    .size(13.0 * zoom)
+                    .color(palette.muted_fg),
+            );
+            ui.add_space(4.0 * zoom);
+            None
+        }
+        Block::FootnoteSection { notes } => {
+            ui.add_space(10.0 * zoom);
+            let avail_w = ui.available_width();
+            let (rect, _) = ui.allocate_exact_size(Vec2::new(avail_w, 2.0), Sense::hover());
+            ui.painter().line_segment(
+                [rect.left_center(), rect.right_center()],
+                Stroke::new(1.0, palette.table_border),
+            );
+            ui.add_space(6.0 * zoom);
+            for note in notes {
+                ui.horizontal_top(|ui| {
+                    let marker = format!("[{}]", note.number);
+                    let marker_resp = ui
+                        .add(
+                            egui::Label::new(
+                                RichText::new(marker)
+                                    .size(13.5 * zoom)
+                                    .color(palette.link_fg)
+                                    .strong(),
+                            )
+                            .sense(Sense::click()),
+                        )
+                        .on_hover_cursor(egui::CursorIcon::PointingHand)
+                        .on_hover_text("Volver a la referencia");
+                    if marker_resp.clicked() {
+                        *clicked_link = Some(format!("#fnref:{}", note.id));
+                    }
+                    ui.vertical(|ui| {
+                        for child in &note.blocks {
+                            render_block(
+                                ui,
+                                child,
+                                depth,
+                                zoom,
+                                palette,
+                                active_query,
+                                active_occurrence,
+                                match_counter,
+                                clicked_link,
+                                copied_code,
+                                highlight_cache,
+                            );
+                        }
+                        let back = ui
+                            .add(
+                                egui::Label::new(
+                                    RichText::new("↩")
+                                        .size(13.0 * zoom)
+                                        .color(palette.link_fg),
+                                )
+                                .sense(Sense::click()),
+                            )
+                            .on_hover_cursor(egui::CursorIcon::PointingHand)
+                            .on_hover_text("Volver a la referencia");
+                        if back.clicked() {
+                            *clicked_link = Some(format!("#fnref:{}", note.id));
+                        }
+                    });
+                });
+            }
+            ui.add_space(4.0 * zoom);
+            None
+        }
+    }
 }
 
 fn append_text_with_search(
@@ -1949,6 +2388,94 @@ fn build_heading_anchors(blocks: &[Block]) -> Vec<(String, usize)> {
             _ => None,
         })
         .collect()
+}
+
+/// FR-035/T058: primer bloque de nivel superior que referencia cada nota, su
+/// número visible y el bloque de la sección final.
+fn collect_footnote_metadata(
+    blocks: &[Block],
+) -> (
+    HashMap<String, usize>,
+    HashMap<String, usize>,
+    Option<usize>,
+) {
+    let mut refs: HashMap<String, usize> = HashMap::new();
+    let mut numbers: HashMap<String, usize> = HashMap::new();
+    let mut section: Option<usize> = None;
+
+    for (idx, block) in blocks.iter().enumerate() {
+        if let Block::FootnoteSection { notes } = block {
+            section = Some(idx);
+            for note in notes {
+                numbers.insert(note.id.clone(), note.number);
+            }
+        }
+        collect_footnote_refs_in_block(block, idx, &mut refs);
+    }
+
+    (refs, numbers, section)
+}
+
+fn collect_footnote_refs_in_block(
+    block: &Block,
+    block_idx: usize,
+    out: &mut HashMap<String, usize>,
+) {
+    match block {
+        Block::Heading { inline, .. } | Block::Paragraph { inline } => {
+            collect_footnote_refs_inline(inline, block_idx, out);
+        }
+        Block::Quote { blocks } => {
+            for child in blocks {
+                collect_footnote_refs_in_block(child, block_idx, out);
+            }
+        }
+        Block::List { items, .. } => {
+            for item in items {
+                for child in &item.blocks {
+                    collect_footnote_refs_in_block(child, block_idx, out);
+                }
+            }
+        }
+        Block::Table { headers, rows, .. } => {
+            for cell in headers {
+                collect_footnote_refs_inline(cell, block_idx, out);
+            }
+            for row in rows {
+                for cell in row {
+                    collect_footnote_refs_inline(cell, block_idx, out);
+                }
+            }
+        }
+        Block::FootnoteSection { .. }
+        | Block::CodeBlock { .. }
+        | Block::Html(_)
+        | Block::HorizontalRule
+        | Block::Blank => {}
+    }
+}
+
+fn collect_footnote_refs_inline(
+    nodes: &[InlineNode],
+    block_idx: usize,
+    out: &mut HashMap<String, usize>,
+) {
+    for node in nodes {
+        match node {
+            InlineNode::FootnoteRef { id, .. } => {
+                out.entry(id.clone()).or_insert(block_idx);
+            }
+            InlineNode::Bold(children)
+            | InlineNode::Italic(children)
+            | InlineNode::Strikethrough(children) => {
+                collect_footnote_refs_inline(children, block_idx, out);
+            }
+            InlineNode::Link { children, .. } => {
+                collect_footnote_refs_inline(children, block_idx, out);
+            }
+            _ => {}
+        }
+    }
 }
 
 /// Decodifica los bytes de un archivo detectando la codificación, en el orden

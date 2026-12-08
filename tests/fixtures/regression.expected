@@ -1,0 +1,34 @@
+===TEXT===
+Regresión 000–007
+Encabezado de nivel uno
+Encabezado ATX
+Nivel tres
+lista simple
+con negrita
+con código
+ordenada
+segunda
+cita línea 1
+cita línea 2
+anidada
+Opción
+Flag
+Default
+--foo
+
+1.0
+--bar
+x
+2
+target:
+	cc main.c
+cerca con tildes
+Escapes: *literal*, | y `.
+Enlace con título: manual.
+Imagen: 🖼 [diagrama].
+Imagen sin alt: 🖼 [img].
+Texto con & entidad y <span>HTML</span> literal.
+Línea final.
+===LINKS===
+https://ejemplo.org
+===NOTES===

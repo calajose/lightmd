@@ -27,6 +27,14 @@ pub struct ThemePalette {
     pub search_bg: Color32,
     pub search_current_bg: Color32,
     pub search_fg: Color32,
+    pub syntax_keyword: Color32,
+    pub syntax_type: Color32,
+    pub syntax_function: Color32,
+    pub syntax_string: Color32,
+    pub syntax_number: Color32,
+    pub syntax_comment: Color32,
+    pub syntax_operator: Color32,
+    pub syntax_punctuation: Color32,
 }
 
 impl ThemePalette {
@@ -51,6 +59,14 @@ impl ThemePalette {
             search_bg: Color32::from_rgb(0xff, 0xd5, 0x4f),
             search_current_bg: Color32::from_rgb(0xff, 0x98, 0x00),
             search_fg: Color32::from_rgb(0x11, 0x11, 0x11),
+            syntax_keyword: Color32::from_rgb(0xc5, 0x8a, 0xff),
+            syntax_type: Color32::from_rgb(0x7f, 0xd1, 0xff),
+            syntax_function: Color32::from_rgb(0x82, 0xaa, 0xff),
+            syntax_string: Color32::from_rgb(0xa8, 0xd1, 0x8a),
+            syntax_number: Color32::from_rgb(0xf5, 0xa6, 0x7a),
+            syntax_comment: Color32::from_rgb(0x8b, 0x94, 0x9e),
+            syntax_operator: Color32::from_rgb(0xd4, 0xb0, 0xff),
+            syntax_punctuation: Color32::from_rgb(0xbf, 0xc7, 0xd1),
         }
     }
 
@@ -75,6 +91,14 @@ impl ThemePalette {
             search_bg: Color32::from_rgb(0xff, 0xd5, 0x4f),
             search_current_bg: Color32::from_rgb(0xff, 0x98, 0x00),
             search_fg: Color32::from_rgb(0x00, 0x00, 0x00),
+            syntax_keyword: Color32::from_rgb(0x7a, 0x1f, 0x8a),
+            syntax_type: Color32::from_rgb(0x0b, 0x60, 0x8a),
+            syntax_function: Color32::from_rgb(0x1a, 0x4f, 0x9e),
+            syntax_string: Color32::from_rgb(0x2e, 0x6f, 0x2e),
+            syntax_number: Color32::from_rgb(0x9a, 0x4b, 0x00),
+            syntax_comment: Color32::from_rgb(0x6a, 0x73, 0x7d),
+            syntax_operator: Color32::from_rgb(0x5a, 0x3a, 0x8a),
+            syntax_punctuation: Color32::from_rgb(0x4a, 0x53, 0x5d),
         }
     }
 }
