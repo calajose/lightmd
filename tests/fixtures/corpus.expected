@@ -1,0 +1,150 @@
+1	P1	texto
+2	P1	texto
+3	P1	texto
+4	P1	[texto][falta]
+5	P1	x
+6	P1	🖼 [alt]
+7	P1	a
+8	P1	https://ejemplo.org
+9	P1	mailto:a@ejemplo.org
+10	P1	a@ejemplo.org
+11	P1	Mira https://ejemplo.org/fin
+12	P1	Mira http://ejemplo.org
+13	P1	Mira www.ejemplo.org
+14	P1	Escribe a a@ejemplo.org
+15	P1	Mira https://ejemplo.org/fin.
+16	P1	(ver https://ejemplo.org/P_(v2))
+17	P1	https://no.example
+18	P1	https://etiqueta.example
+19	P1	texto
+20	P1	texto
+21	P1	texto
+22	P1	https://ejemplo.org?q=1&x=2
+23	P1	www.ejemplo.org/ruta
+24	P1	a y b
+25	P1	énfasis
+26	P2	x
+27	P2	a b c
+28	P2	a b
+29	P2	x
+30	P2	**sin cierre
+31	P2	~~sin cierre
+32	P2	abc
+33	P2	a_b_c
+34	P2	negrita
+35	P2	cursiva
+36	P2	a ` b
+37	P2	a
+38	P2	  ``
+39	P2	& < >
+40	P2	A
+41	P2	B
+42	P2	&desconocida;
+43	P2	<span class="x">hola</span>
+44	P2	<!-- comentario -->
+45	P2	*no cursiva*
+46	P2	|
+47	P2	\\*
+48	P2	a b
+49	P2	foo__bar__
+50	P2	&#x110000;
+51	P3	línea uno línea dos línea tres
+52	P3	línea uno\nínea dos
+53	P3	línea uno\nínea dos
+54	P3	elemento continuación
+55	P3	elemento\nsublista
+56	P3	primero\nsegundo
+57	P3	tercero\ncuarto
+58	P3	línea 1\nlínea 2
+59	P3	cita\nanidada
+60	P3	lista\nsegunda
+61	P3	Encabezado
+62	P3	fn x() {}
+63	P3	código\nmás
+64	P3	hecha\npendiente
+65	P3	padre\nhija
+66	P3	párrafo\npárrafo
+67	P3	Título
+68	P3	Subtítulo
+69	P3	
+70	P3	h1\nh2\nh3\nh4\nh5\nh6
+71	P3	uno\nsegundo párrafo
+72	P3	uno continuación perezosa
+73	P3	a\nb\nc
+74	P3	a\nb
+75	P3	código
+76	P3	```
+77	P3	sin cierre
+78	P3		cc main.c
+79	P3	<div>\nhola\n</div>
+80	P3	texto <span>x</span> final
+81	P4	a\nb\n1\n2
+82	P4	a\nb\nc\n1\n2\n3
+83	P4	a\nb\nx | y\nz
+84	P4	a\nb\nx|y\nz
+85	P4	a\nb\nsolo\n
+86	P4	a\nb\n1\n2
+87	P4	a\nb\n\n1\n2\n
+88	P4	a\nb\nc\nd
+89	P4	a\nb\nx\ny
+90	P4	a\nb\n1\n2\ntexto
+91	P4	item | no tabla
+92	P4	a\nb
+93	P4	a\nb\n1\n2
+94	P4	a\nb\n\n
+95	P4	| a | b | | 1 | 2 |
+96	P5	Texto[1]\nNota
+97	P5	B[1] A[2]\nB\nA
+98	P5	Texto[1]\nUno\nDos
+99	P5	Texto[^falta]
+100	P5	Texto
+101	P5	Texto[1]\nnegrita y código
+102	P5	Texto[1]\nenlace
+103	P5	A[1] B[1]\nNota
+104	P5	Texto[1]\ncódigo
+105	P5	Texto[1]\nNota
+106	P6	fn main() { let x: u32 = 1; }
+107	P6	def f():\n    return 1
+108	P6	const x = 1;
+109	P6	{"a": true}
+110	P6	clave = "valor"
+111	P6	clave: valor
+112	P6	echo "hola"
+113	P6	int main() { return 0; }
+114	P6	SELECT * FROM t;
+115	P6	texto
+116	TX	
+117	TX	
+118	TX	canción ñandú
+119	TX	emoji 😀 y símbolos ✓
+120	TX	xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+121	TX	encabezado sin espacio
+122	TX	encabezado
+123	TX	párrafo\npárrafo
+124	TX	-item sin espacio
+125	TX	1.sin espacio
+126	TX	
+127	TX	``ab x
+128	TX	[]()
+129	TX	🖼 [img]
+130	TX	a [b] c
+131	TX	[no enlace]
+132	TX	<div>sin cierre
+133	TX	&amp sin punto y coma
+134	TX	
+135	TX	**a b* c*
+136	TX	|
+137	TX	fin
+138	TX	X
+139	TX	x
+140	TX	A[1] B[1]\nNota
+141	TX	A[1]\nNota
+142	TX	**https://ejemplo.org**
+143	TX	https://a.example y https://b.example
+144	TX	línea\notra
+145	TX	hecha\npendiente
+146	TX	cita\nlista
+147	TX	a\n1\nfin
+148	TX	texto con <b>html</b> y & entidad
+149	TX	```
+150	TX	uno\nuno.uno\nuno.uno.uno

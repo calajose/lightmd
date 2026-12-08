@@ -1,0 +1,33 @@
+===TEXT===
+Bloques
+Este párrafo tiene tres líneas seguidas y debe unirse con espacios.
+Primera línea con dos espacios
+segunda línea tras salto duro.
+Primera línea con barra
+segunda línea tras salto duro.
+Elemento uno
+Elemento dos con continuación perezosa
+Segundo párrafo del elemento.
+Sublista anidada
+Tercer nivel
+Primero
+Segundo
+Alternativa con paréntesis
+Otra alternativa
+Cita con bloques internos
+Encabezado dentro
+lista dentro
+segunda
+fn dentro() {}
+Cita anidada
+código indentado
+segunda línea
+tarea hecha
+tarea pendiente
+subtarea pendiente
+fuera
+de lista
+a
+b
+===LINKS===
+===NOTES===

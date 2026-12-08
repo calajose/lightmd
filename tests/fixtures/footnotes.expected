@@ -1,0 +1,12 @@
+===TEXT===
+Notas al pie
+Primera referencia a la nota B[1] y después a la nota A[2].
+Una referencia sin definición[^fantasma] queda literal.
+Nota B de dos párrafos.
+Segundo párrafo de la nota B.
+Nota A con negrita y un enlace.
+===LINKS===
+links.md
+===NOTES===
+1|b|Nota B de dos párrafos.\nSegundo párrafo de la nota B.
+2|a|Nota A con negrita y un enlace.

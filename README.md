@@ -2,7 +2,7 @@
 
 Visor Markdown ultraligero y nativo construido en **Rust** con **`egui` / `eframe`**.
 
-**Versión actual: [`v0.7.1`](https://github.com/calajose/lightmd/releases/tag/v0.7.1)**
+**Versión actual: [`v0.8.0`](https://github.com/calajose/lightmd/releases/tag/v0.8.0)**
 — ver el [CHANGELOG](./CHANGELOG.md) para el detalle de cada entrega.
 
 El **mismo código fuente** compila para Linux (Wayland y X11) y para Windows, ambos en
@@ -56,6 +56,36 @@ De ahí que LightMD sea un **visor**, no un organizador ni un editor:
 - Control de zoom (`Ctrl++`, `Ctrl+-`, `Ctrl+0`) y recarga rápida (`F5`).
 - Diagnóstico integrado (`--diagnose`, `--debug` y menú **Ayuda → Diagnóstico**).
 - **CLI amable:** con varios archivos sólo se abre el primero y se avisa en `stderr`, sin alterar el código de salida.
+
+### Sintaxis Markdown soportada (CommonMark/GFM)
+
+Desde la **0.8.0** el parser es propio y cubre, sin dependencias externas:
+
+| Área | Soportado |
+|---|---|
+| Referencias | `[texto][id]`, `[texto][]`, `[texto]` y `![alt][id]`, con definiciones `[id]: destino "título"` en cualquier punto del documento (no se muestran). Identificadores sin distinguir mayúsculas ni espacios repetidos; la primera definición gana. |
+| Autolinks | `<https://…>`, `<mailto:…>`, `<correo>`, y formas planas `http://`, `https://`, `www.` (se antepone `http://`) y correos. Se recorta la puntuación final y se respetan los paréntesis balanceados. |
+| Énfasis | Anidamiento hasta tres niveles (`***x***`, `**a *b* c**`), `*`/`_` con reglas de palabra de CommonMark, tachado con `~~x~~` y `~x~`. |
+| Código en línea | Runs de uno o más acentos graves con cierre de la misma longitud. |
+| Entidades | Nominales y numéricas conocidas (`&amp;`, `&#233;`, `&#xE9;`); las desconocidas quedan literales. |
+| Párrafos | Líneas consecutivas forman un párrafo; dos espacios finales o `\` final producen salto duro. |
+| Listas | Multilínea y anidadas, ordenadas con `.` o `)` respetando el número inicial, tareas `[x]`/`[ ]`. |
+| Citas | Contienen cualquier bloque (párrafos, listas, encabezados, tablas, código) y anidan con `>`/`>>`. |
+| Código | Cercas `` ``` ``/`~~~` de longitud variable y bloques indentados con 4 espacios o un tabulador. |
+| Tablas | Separador GFM obligatorio, `\|` literal, barras dentro de code spans, formato inline en celdas, alineación por el primer separador. |
+| Notas al pie | `[^id]` y `[^id]: …` con párrafos de continuación, numeración por primera referencia y enlaces de ida/vuelta `↩`. |
+| Resaltado | Rust, Python, JavaScript/TypeScript, JSON, TOML, YAML, shell, C/C++, HTML/CSS, SQL y Markdown. |
+| HTML | Se muestra como texto literal: nunca se ejecuta ni se interpreta. |
+
+**Diferencias declaradas frente a otras implementaciones:**
+
+- El **HTML** (de bloque y en línea) es siempre texto literal y conserva su contenido; no se descarta.
+- Las **listas de tareas son de solo lectura**: `[x]`/`[ ]` se dibujan como `☑`/`☐` y no pueden marcarse ni escriben el archivo.
+- Un **tabulador cuenta 2 columnas** (un nivel) en listas y tareas, pero se conserva literal (4 columnas) dentro de bloques de código.
+- Las **imágenes** no se incrustan: se muestran como `🖼 [alt]` clicable.
+- Los **límites de seguridad** siguen vigentes: 8 MB por archivo, 500 filas de tabla dibujadas, 2.000 coincidencias de búsqueda, zoom `0,7`–`2,0`, 10.000 notas y 10.000 referencias por documento.
+- Un **`---` inmediatamente bajo un párrafo** es Setext H2, no regla horizontal; suelto sigue siendo regla.
+- Los **encabezados y tablas dentro de una cita** se dibujan con la sangría de la cita; las tablas anidadas conservan sus propios límites.
 
 ## Cambio de tecnología en 0.6.0 (Python → Rust)
 
