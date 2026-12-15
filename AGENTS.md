@@ -44,7 +44,7 @@ Instrucciones permanentes para sesiones de OpenCode y colaboradores en `lightmd`
 ## Régimen de especificaciones privadas
 
 - Las especificaciones (`specs/`) y la constitución (`.specify/memory/constitution.md`) viven en un repositorio privado independiente, **nunca** en este repositorio público.
-- El repositorio privado está clonado en `specs-privado/`; en la raíz, `specs` y `.specify` son symlinks locales hacia `specs-privado/specs` y `specs-privado/.specify`. Las tres rutas (y `.opencode/`) están en `.gitignore` y en `exclude` de `Cargo.toml`.
+- El repositorio privado está clonado en `specs-privado/`; en la raíz, `specs` y `.specify` son symlinks locales hacia `specs-privado/specs` y `specs-privado/.specify`, y los comandos `/speckit.*` viven en `specs-privado/.opencode/commands/`, enlazados **fichero a fichero** en `.opencode/commands/` (OpenCode no descubre comandos tras symlinks de directorio; verificado el 2026-12-15). Las cuatro rutas están en `.gitignore` y en `exclude` de `Cargo.toml`.
 - Para versionar o sincronizar especificaciones: operar con Git dentro de `specs-privado/`.
 - **Restricción dura:** nunca escribir el nombre ni la URL del repositorio privado en ficheros públicos (`AGENTS.md`, `README.md`, `.gitignore`, etc.) ni en mensajes de commit, y nunca añadir `specs-privado/` como submódulo (`.gitmodules` no debe existir).
 - **Quirk de Spec Kit CLI (`specify >= 1.4.5`):** comandos como `specify extension add` rechazan que `.specify` sea un symlink (`SymlinkDeniedError`). Si se necesita ejecutar el CLI de `specify`, mover temporalmente `specs-privado/.specify` a `./.specify`, ejecutar el comando y restaurar el directorio dentro de `specs-privado/.specify` junto con su symlink.

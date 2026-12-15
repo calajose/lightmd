@@ -10,5 +10,5 @@ specs
 .specify
 specs-privado/
 
-# Integración local de OpenCode
-.opencode/
+# Integración de OpenCode (repo privado propio; symlink local)
+.opencode
