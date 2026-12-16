@@ -13,6 +13,11 @@ use std::process::Command;
 use crate::diagnostics;
 
 pub const DESKTOP_FILE_NAME: &str = "lightmd.desktop";
+/// Identificador de ventana (Wayland `app_id`; X11 `WM_CLASS` por binario).
+/// DEBE coincidir con el nombre base de `DESKTOP_FILE_NAME` para que el
+/// compositor asocie el icono (feature `010`, `data-model.md`:
+/// `EstadoIconoVentana.app_id`, V15).
+pub const APP_ID: &str = "lightmd";
 pub const MANAGED_MARKER: &str = "X-LightMD-Managed=true";
 pub const WINDOWS_PROG_ID: &str = "LightMD.Markdown";
 const WINDOWS_CLASSES: &str = "HKCU\\Software\\Classes";
@@ -174,7 +179,7 @@ pub fn desktop_entry_for(exe: &Path) -> String {
          Terminal=false\n\
          Type=Application\n\
          MimeType=text/markdown;text/x-markdown;\n\
-         StartupWMClass=Lightmd\n\
+         StartupWMClass={APP_ID}\n\
          StartupNotify=true\n\
          Categories=Office;Utility;Viewer;\n\
          Keywords=markdown;md;text;viewer;\n\
@@ -1101,5 +1106,21 @@ mod tests {
             action,
             RegAction::RegDeleteValue { key, value_name: None } if key == &classes_key(".md")
         )));
+    }
+
+    #[test]
+    fn test_desktop_entry_matches_app_id() {
+        // Feature `010` / V15: `StartupWMClass` coincide con `APP_ID` y con el
+        // nombre base de `DESKTOP_FILE_NAME`, para que el compositor asocie el
+        // icono de la ventana con el `.desktop` instalado (A-52).
+        let stem = Path::new(DESKTOP_FILE_NAME)
+            .file_stem()
+            .expect("nombre base del .desktop")
+            .to_string_lossy()
+            .into_owned();
+        assert_eq!(APP_ID, stem);
+        let entry = desktop_entry_for(Path::new("/usr/bin/lightmd"));
+        assert!(entry.contains(&format!("StartupWMClass={APP_ID}")));
+        assert!(entry.contains("Icon=lightmd"));
     }
 }

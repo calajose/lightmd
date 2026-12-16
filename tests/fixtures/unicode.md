@@ -58,12 +58,19 @@ Coreano: 안녕하세요 세계. 한글 테스트.
 Palabra​con​ZWSP y unión de emoji‍entre zero-width joiner. Selector de
 variación tras el corazón: ❤️. BOM a mitad de palabra: ﻿.
 
-## Limitaciones conocidas
+## Secuencias compuestas (feature 010 — Opción A)
 
-Estas filas se documentan como limitaciones (FR-008, FR-009, FR-016) y no
-forman parte de SC-001.
+Estas filas se representan con una única forma visual simplificada y forman
+parte de SC-001 de la spec `010`; el texto original se conserva para búsqueda
+y copia (FR-002, FR-003).
 
 - Modificador de tono: 👍🏽
 - Secuencia con unión: 👨‍👩‍👧
-- Bandera como letras regionales: 🇪🇸
+- Bandera: 🇪🇸
+
+## Limitaciones conocidas
+
+Estas filas se documentan como limitaciones (FR-009, FR-016) y no forman parte
+de SC-001.
+
 - Símbolo fuera de las fuentes incluidas: ✘

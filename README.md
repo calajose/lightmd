@@ -2,7 +2,7 @@
 
 Visor Markdown ultraligero y nativo construido en **Rust** con **`egui` / `eframe`**.
 
-**Versión actual: [`v0.8.1`](https://github.com/calajose/lightmd/releases/tag/v0.8.1)**
+**Versión actual: [`v0.8.2`](https://github.com/calajose/lightmd/releases/tag/v0.8.2)**
 — ver el [CHANGELOG](./CHANGELOG.md) para el detalle de cada entrega.
 
 El **mismo código fuente** compila para Linux (Wayland y X11) y para Windows, ambos en
@@ -299,11 +299,14 @@ emojis monocromos (incluida la fuente **Noto Emoji** completa, de 1512 puntos de
 código, en `resources/lightmd-emoji.ttf`). Los selectores de variación como
 `U+FE0F` (el de `✈️`) ya no dejan un cuadrado. La codificación se detecta
 automáticamente (UTF-8 con y sin BOM, UTF-16 con y sin BOM, y Windows-1252).
+Desde la **0.8.2** las secuencias de emoji compuestas (banderas, modificadores
+de tono y secuencias unidas) se dibujan con una **única forma simplificada**, y
+el texto original se conserva intacto para búsqueda y copia.
 
 El fichero [`tests/fixtures/unicode.md`](./tests/fixtures/unicode.md) reúne una
 sección por categoría para comprobarlo en Linux y Windows.
 
-**Limitaciones conocidas** (fuera de alcance de la 0.8.1):
+**Limitaciones conocidas** (fuera de alcance de la 0.8.2):
 
 - Escrituras que requieren composición compleja o escritura de derecha a
   izquierda: árabe, hebreo, escrituras índicas y tailandés.
@@ -313,10 +316,11 @@ sección por categoría para comprobarlo en Linux y Windows.
   sistema** cargada en tiempo de ejecución. Si el equipo no tiene ninguna
   instalada, esos caracteres se muestran como `◻` y el resto del documento se ve
   con normalidad.
-- **Secuencias de emoji con unión** (por ejemplo `👨‍👩‍👧`): se dibujan como sus
-  componentes separados.
-- **Banderas** (`🇪🇸`): se ven como sus dos letras regionales, no como bandera.
-- **Modificadores de tono** (`👍🏽`): el tono se muestra como `◻`.
+- **Secuencias de emoji compuestas** (banderas `🇪🇸`, modificadores de tono
+  `👍🏽` y secuencias unidas `👨‍👩‍👧`): se dibujan con una forma **simplificada**
+  (una única bandera genérica `🏴`, el emoji base o el primer componente), de
+  modo que no comunican el país de la bandera ni el tono de piel. El texto
+  original se conserva para búsqueda y copia.
 - **Marcas combinadas**: el acento se dibuja a continuación de su letra base, sin
   superponerse.
 - Símbolos que no están en las fuentes incluidas (por ejemplo `✘`) se muestran

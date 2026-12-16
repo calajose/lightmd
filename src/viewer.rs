@@ -159,6 +159,63 @@ pub fn app_icon_png_bytes() -> &'static [u8] {
     APP_ICON_PNG
 }
 
+// ---------------------------------------------------------------------------
+// Navegación por teclado (feature `010`; `data-model.md`: `AccionNavegacion`)
+// ---------------------------------------------------------------------------
+
+/// Acción de navegación del documento asociada a una tecla (FR-007).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NavAction {
+    LineUp,
+    LineDown,
+    PageUp,
+    PageDown,
+    DocStart,
+    DocEnd,
+}
+
+/// Offset objetivo de una acción de navegación, acotado al contenido (V10).
+/// Una página deja una línea de continuidad (research.md R2).
+pub fn nav_target(action: NavAction, offset: f32, content_h: f32, view_h: f32, zoom: f32) -> f32 {
+    let line = 24.0 * zoom.max(0.1);
+    let page = (view_h - line).max(line);
+    let max_off = (content_h - view_h).max(0.0);
+    let target = match action {
+        NavAction::LineUp => offset - line,
+        NavAction::LineDown => offset + line,
+        NavAction::PageUp => offset - page,
+        NavAction::PageDown => offset + page,
+        NavAction::DocStart => 0.0,
+        NavAction::DocEnd => max_off,
+    };
+    target.clamp(0.0, max_off)
+}
+
+/// Ventana de información que Escape debe cerrar, por precedencia (V14).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ModalKind {
+    About,
+    Diagnostics,
+}
+
+/// Feature `010` / FR-007 (V9): la navegación por teclado solo está permitida
+/// sin foco en campos de texto y sin ventanas modales abiertas.
+pub fn nav_allowed_for(wants_keyboard_input: bool, modal_open: bool) -> bool {
+    !wants_keyboard_input && !modal_open
+}
+
+/// Feature `010` / FR-010: prioridad de cierre con Escape — «Acerca de» antes
+/// que «Diagnóstico»; el resto de modales no se cierran con Escape (V13).
+pub fn topmost_info_modal(about: bool, diagnostics: bool) -> Option<ModalKind> {
+    if about {
+        Some(ModalKind::About)
+    } else if diagnostics {
+        Some(ModalKind::Diagnostics)
+    } else {
+        None
+    }
+}
+
 pub struct MarkdownViewerApp {
     pub current_file: Option<PathBuf>,
     pub blocks: Vec<Block>,
@@ -200,6 +257,12 @@ pub struct MarkdownViewerApp {
     /// Caracteres únicos del documento y si hay que normalizar invisibles,
     /// pendientes de resolver en el primer `update` (FR-007, FR-010).
     pending_chars: Option<(std::collections::HashSet<char>, bool)>,
+    /// Feature `010` / FR-007: offset vertical pendiente de aplicar al área
+    /// principal del documento (`data-model.md`: `AccionNavegacion`).
+    pending_scroll_offset: Option<f32>,
+    /// Feature `010` / FR-007: métricas del área de scroll del último fotograma
+    /// `(offset, alto de contenido, alto de la vista)`.
+    scroll_metrics: (f32, f32, f32),
     toolbar_icon: Option<TextureHandle>,
 }
 
@@ -256,6 +319,8 @@ impl MarkdownViewerApp {
             registration_info_modal: None,
             highlight_cache: RefCell::new(HashMap::new()),
             pending_chars: None,
+            pending_scroll_offset: None,
+            scroll_metrics: (0.0, 0.0, 0.0),
             toolbar_icon,
         };
 
@@ -584,6 +649,50 @@ impl MarkdownViewerApp {
             .map(|&(_, idx)| idx)
     }
 
+    /// Feature `010`: ¿hay alguna ventana modal abierta? Desactiva la
+    /// navegación por teclado del documento (V9).
+    fn any_modal_open(&self) -> bool {
+        self.show_about_modal
+            || self.show_diagnostics_modal
+            || self.error_modal.is_some()
+            || self.pending_large_file.is_some()
+            || self.registration_info_modal.is_some()
+            || self.pending_register_confirm.is_some()
+    }
+
+    /// Feature `010` / FR-010: cierra la ventana modal superior («Acerca de» o
+    /// «Diagnóstico»). Devuelve `true` si había alguna abierta (V14). Las
+    /// demás modales conservan su cierre por botón (V13).
+    fn close_topmost_modal(&mut self) -> bool {
+        match topmost_info_modal(self.show_about_modal, self.show_diagnostics_modal) {
+            Some(ModalKind::About) => {
+                self.show_about_modal = false;
+                true
+            }
+            Some(ModalKind::Diagnostics) => {
+                self.show_diagnostics_modal = false;
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Feature `010` / FR-003 (cierra A-51): la selección de texto copia el
+    /// texto de dibujo; aquí se sustituye por la ventana equivalente del texto
+    /// fuente (`data-model.md`: `EventoCopia.texto_copiado`, V7–V8).
+    fn remap_copy_commands(ctx: &egui::Context) {
+        use egui::OutputCommand;
+        ctx.output_mut(|output| {
+            for cmd in output.commands.iter_mut() {
+                if let OutputCommand::CopyText(text) = cmd {
+                    if let Some(source) = fonts::map_copied_text(text) {
+                        *text = source;
+                    }
+                }
+            }
+        });
+    }
+
     fn handle_shortcuts(&mut self, ctx: &egui::Context) {
         let mut do_open = false;
         let mut do_quit = false;
@@ -593,6 +702,11 @@ impl MarkdownViewerApp {
         let mut do_escape = false;
         let mut zoom_delta: Option<f32> = None;
         let mut zoom_reset = false;
+
+        // Feature `010` / FR-007 / FR-008: la navegación por teclado se
+        // desactiva con el foco en un campo de texto (búsqueda) o con una
+        // ventana modal abierta (V9, V11).
+        let nav_allowed = nav_allowed_for(ctx.wants_keyboard_input(), self.any_modal_open());
 
         ctx.input_mut(|input| {
             if input.consume_key(Modifiers::CTRL, Key::O) {
@@ -624,6 +738,33 @@ impl MarkdownViewerApp {
             if input.consume_key(Modifiers::CTRL, Key::Num0) {
                 zoom_reset = true;
             }
+            // Feature `010` / FR-007: navegación por teclado del documento
+            // (`data-model.md`: `AccionNavegacion`). Desactivada con el foco en
+            // la búsqueda o con una ventana modal abierta (V9, V11); `←`/`→`
+            // quedan sin asignar.
+            if nav_allowed {
+                let action = if input.consume_key(Modifiers::NONE, Key::ArrowUp) {
+                    Some(NavAction::LineUp)
+                } else if input.consume_key(Modifiers::NONE, Key::ArrowDown) {
+                    Some(NavAction::LineDown)
+                } else if input.consume_key(Modifiers::NONE, Key::PageUp) {
+                    Some(NavAction::PageUp)
+                } else if input.consume_key(Modifiers::NONE, Key::PageDown) {
+                    Some(NavAction::PageDown)
+                } else if input.consume_key(Modifiers::NONE, Key::Home) {
+                    Some(NavAction::DocStart)
+                } else if input.consume_key(Modifiers::NONE, Key::End) {
+                    Some(NavAction::DocEnd)
+                } else {
+                    None
+                };
+                if let Some(action) = action {
+                    let (offset, content_h, view_h) = self.scroll_metrics;
+                    // V10: documentos cortos → no-op sin error.
+                    self.pending_scroll_offset =
+                        Some(nav_target(action, offset, content_h, view_h, self.zoom));
+                }
+            }
         });
 
         if do_open {
@@ -641,8 +782,13 @@ impl MarkdownViewerApp {
         if do_reload {
             self.reload_file(ctx);
         }
-        if do_escape && self.search_visible {
-            self.hide_search();
+        if do_escape {
+            // Feature `010` / FR-010: Escape cierra primero la ventana modal
+            // (Acerca de/Diagnóstico, V14) y sólo si no hay ninguna abierta,
+            // la barra de búsqueda (comportamiento previo).
+            if !self.close_topmost_modal() && self.search_visible {
+                self.hide_search();
+            }
         }
         if let Some(d) = zoom_delta {
             self.apply_zoom(d);
@@ -937,10 +1083,16 @@ impl MarkdownViewerApp {
         let scroll_to_block = self.pending_scroll_to_block;
         let highlight_cache = &self.highlight_cache;
 
-        ScrollArea::vertical()
+        // Feature `010` / FR-007: offset pendiente de la navegación por teclado.
+        let pending_offset = self.pending_scroll_offset.take();
+        let mut scroll_area = ScrollArea::vertical()
             .id_salt("main_document_scroll")
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
+            .auto_shrink([false, false]);
+        if let Some(off) = pending_offset {
+            // egui fija el offset cuando se pasa (scroll_area.rs::L543-L544).
+            scroll_area = scroll_area.vertical_scroll_offset(off.max(0.0));
+        }
+        let scroll_output = scroll_area.show(ui, |ui| {
                 egui::Frame::NONE
                     .inner_margin(Margin::symmetric(24, 18))
                     .show(ui, |ui| {
@@ -990,7 +1142,15 @@ impl MarkdownViewerApp {
                             last_was_blank = false;
                         }
                     });
-            });
+        });
+
+        // Feature `010` / FR-007: métricas del área para la navegación por
+        // teclado (`data-model.md`: `AccionNavegacion`).
+        self.scroll_metrics = (
+            scroll_output.state.offset.y,
+            scroll_output.content_size.y,
+            scroll_output.inner_rect.height(),
+        );
 
         if self.scroll_to_match {
             self.scroll_to_match = false;
@@ -1008,10 +1168,16 @@ impl MarkdownViewerApp {
     }
 
     fn render_modals(&mut self, ctx: &egui::Context) {
+        // Feature `010` / FR-009 (Opción A, negocio 2026-12-15): aspa estándar
+        // de la barra de título en lugar del botón «Cerrar» (V12). El motor
+        // dibuja el aspa cuando la ventana se abre con `open`
+        // (egui-0.31.1/src/containers/window.rs::L550).
         if self.show_about_modal {
+            let mut open = true;
             egui::Window::new("Acerca de LightMD Viewer")
                 .collapsible(false)
                 .resizable(false)
+                .open(&mut open)
                 .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
                 .show(ctx, |ui| {
                     ui.add_space(4.0);
@@ -1025,25 +1191,23 @@ impl MarkdownViewerApp {
                     ui.label("Construido en Rust con egui / eframe (0 sub-ventanas X11).");
                     ui.add_space(6.0);
                     ui.label("Licencia: MIT");
-                    ui.add_space(10.0);
-                    if ui.button("Cerrar").clicked() {
-                        self.show_about_modal = false;
-                    }
+                    ui.add_space(4.0);
                 });
+            self.show_about_modal = open;
         }
 
         if self.show_diagnostics_modal {
+            let mut open = true;
             egui::Window::new(format!("Diagnóstico de {APP_NAME}"))
                 .collapsible(false)
                 .resizable(false)
+                .open(&mut open)
                 .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
                 .show(ctx, |ui| {
                     ui.monospace(&self.diagnostics_text);
-                    ui.add_space(10.0);
-                    if ui.button("Cerrar").clicked() {
-                        self.show_diagnostics_modal = false;
-                    }
+                    ui.add_space(4.0);
                 });
+            self.show_diagnostics_modal = open;
         }
 
         if let Some(err_msg) = self.error_modal.clone() {
@@ -2289,10 +2453,22 @@ fn append_text_with_search(
     match_counter: &mut usize,
     palette: &ThemePalette,
 ) {
-    // FR-007 / FR-011: los caracteres sin glifo se dibujan con `◻` sin alterar
-    // el texto de `Block`, que es el que usan la búsqueda y la copia (FR-012).
+    // FR-007 / FR-011 y feature `010` FR-002/FR-003: la búsqueda se hace sobre
+    // el texto **fuente** y se emite el texto de dibujo, con la misma longitud
+    // en caracteres (`data-model.md`: `DisplayMap` I1), trasladando cada rango
+    // por índice de carácter. Así una secuencia compuesta se localiza y se
+    // resalta por su texto original (C1.4).
     let display = fonts::display_text(text);
-    let text: &str = display.as_ref();
+    let display: &str = display.as_ref();
+    fonts::register_copy_pair(display, text);
+    // Offsets en bytes de `display` por índice de carácter (incluye el final).
+    let mut display_starts: Vec<usize> = display.char_indices().map(|(b, _)| b).collect();
+    display_starts.push(display.len());
+    let d_slice = |src_start: usize, src_end: usize| -> (usize, usize) {
+        let cs = text[..src_start].chars().count();
+        let ce = text[..src_end].chars().count();
+        (display_starts[cs], display_starts[ce])
+    };
 
     let apply_bold = |fmt: &mut TextFormat| {
         if is_bold && fmt.font_id.family == FontFamily::Proportional {
@@ -2306,13 +2482,14 @@ fn append_text_with_search(
     if query_lower.is_empty() {
         let mut fmt = base_format.clone();
         apply_bold(&mut fmt);
-        job.append(text, 0.0, fmt);
+        job.append(display, 0.0, fmt);
         return;
     }
 
     // A-01: mapear cada byte de la versión en minúsculas a su offset original
     // para no cortar en mitad de un codepoint cuando `to_lowercase` cambia la
     // longitud en bytes (p. ej. `İ` U+0130: 2 bytes → 3 bytes en minúsculas).
+    // El mapeo se calcula sobre el texto fuente (búsqueda FR-002).
     let mut lower = String::new();
     let mut map: Vec<usize> = Vec::with_capacity(text.len());
     for (orig_off, ch) in text.char_indices() {
@@ -2345,14 +2522,17 @@ fn append_text_with_search(
             o_start
         };
 
-        if o_start > o_pos {
-            if let Some(before) = text.get(o_pos..o_start) {
+        let (d_pos, d_start) = d_slice(o_pos, o_start);
+        let (_, d_end) = d_slice(o_start, o_end);
+
+        if d_start > d_pos {
+            if let Some(before) = display.get(d_pos..d_start) {
                 let mut fmt = base_format.clone();
                 apply_bold(&mut fmt);
                 job.append(before, 0.0, fmt);
             }
         }
-        if let Some(matched) = text.get(o_start..o_end) {
+        if let Some(matched) = display.get(d_start..d_end) {
             // A-06: sólo la ocurrencia globalmente seleccionada se pinta como
             // activa; el resto de coincidencias del bloque van en amarillo.
             let is_current = active_occurrence == Some(*match_counter);
@@ -2372,7 +2552,8 @@ fn append_text_with_search(
     }
 
     if o_pos < text.len() {
-        if let Some(tail) = text.get(o_pos..) {
+        let (d_pos, d_end) = d_slice(o_pos, text.len());
+        if let Some(tail) = display.get(d_pos..d_end) {
             let mut fmt = base_format.clone();
             apply_bold(&mut fmt);
             job.append(tail, 0.0, fmt);
@@ -2634,6 +2815,9 @@ impl eframe::App for MarkdownViewerApp {
             fonts::set_display_state(collect_missing_chars(ctx, chars), normalize);
         }
 
+        // Feature `010` / FR-003: registro de copia nuevo por fotograma.
+        fonts::clear_copy_registry();
+
         self.handle_shortcuts(ctx);
 
         // FR-013–FR-015: arrastre de ficheros sobre la ventana.
@@ -2760,6 +2944,10 @@ impl eframe::App for MarkdownViewerApp {
         }
 
         self.render_modals(ctx);
+
+        // Feature `010` / FR-003 (A-51): la copia debe devolver el texto
+        // fuente del documento, no el texto de dibujo (V7–V8).
+        Self::remap_copy_commands(ctx);
     }
 }
 
@@ -3182,5 +3370,179 @@ mod tests {
                 ignored_extras: vec![b, c]
             }
         );
+    }
+
+    // -----------------------------------------------------------------------
+    // Feature `010` — US1, US3, US4
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn test_composite_search_highlights_source_text() {
+        // US1 / FR-002 (C1.4): buscar el texto original de una secuencia
+        // compuesta localiza y resalta su representación simplificada.
+        fonts::clear_copy_registry();
+        let palette = ThemePalette::light();
+        let fmt = TextFormat::default();
+        let mut job = LayoutJob::default();
+        let mut counter = 0usize;
+        append_text_with_search(
+            &mut job,
+            "bandera \u{1F1EA}\u{1F1F8} fin",
+            &fmt,
+            false,
+            "\u{1F1EA}\u{1F1F8}",
+            Some(0),
+            &mut counter,
+            &palette,
+        );
+        assert_eq!(counter, 1);
+        assert_eq!(job_text(&job), "bandera \u{1F3F4}\u{200B} fin");
+        // El resaltado cubre la representación completa (2 caracteres).
+        assert_eq!(
+            sections_with_bg(&job, palette.search_current_bg),
+            vec!["\u{1F3F4}\u{200B}"]
+        );
+    }
+
+    #[test]
+    fn test_composite_copy_returns_source_text() {
+        // US1 / FR-003 (V7, cierra A-51): copiar la representación devuelve el
+        // texto original de la secuencia.
+        fonts::clear_copy_registry();
+        let palette = ThemePalette::light();
+        let fmt = TextFormat::default();
+        let mut job = LayoutJob::default();
+        let mut counter = 0usize;
+        append_text_with_search(
+            &mut job,
+            "a\u{1F1EA}\u{1F1F8}b",
+            &fmt,
+            false,
+            "",
+            None,
+            &mut counter,
+            &palette,
+        );
+        assert_eq!(job_text(&job), "a\u{1F3F4}\u{200B}b");
+        assert_eq!(
+            fonts::map_copied_text("a\u{1F3F4}\u{200B}b").as_deref(),
+            Some("a\u{1F1EA}\u{1F1F8}b"),
+            "el texto copiado vuelve al original byte a byte"
+        );
+        fonts::clear_copy_registry();
+    }
+
+    #[test]
+    fn test_search_on_plain_text_still_aligns_after_refactor() {
+        // FR-002: regresión de A-01/A-06 con el nuevo mapeo fuente→dibujo.
+        let palette = ThemePalette::light();
+        let fmt = TextFormat::default();
+        let mut job = LayoutJob::default();
+        let mut counter = 0usize;
+        append_text_with_search(
+            &mut job,
+            "aa bb aa",
+            &fmt,
+            false,
+            "aa",
+            Some(1),
+            &mut counter,
+            &palette,
+        );
+        assert_eq!(counter, 2);
+        assert_eq!(sections_with_bg(&job, palette.search_current_bg), vec!["aa"]);
+    }
+
+    #[test]
+    fn test_nav_target_line_page_and_bounds() {
+        // US3 / `AccionNavegacion` (V10): una línea, una página con continuidad,
+        // inicio/fin de documento y acotado al contenido.
+        assert_eq!(nav_target(NavAction::LineDown, 0.0, 1000.0, 400.0, 1.0), 24.0);
+        assert_eq!(nav_target(NavAction::LineUp, 30.0, 1000.0, 400.0, 1.0), 6.0);
+        // Página = vista − 1 línea = 376.
+        assert_eq!(nav_target(NavAction::PageDown, 0.0, 1000.0, 400.0, 1.0), 376.0);
+        assert_eq!(nav_target(NavAction::DocStart, 500.0, 1000.0, 400.0, 1.0), 0.0);
+        assert_eq!(nav_target(NavAction::DocEnd, 0.0, 1000.0, 400.0, 1.0), 600.0);
+        // Acotado: ni negativo ni más allá del final (V10).
+        assert_eq!(nav_target(NavAction::LineUp, 0.0, 1000.0, 400.0, 1.0), 0.0);
+        assert_eq!(nav_target(NavAction::DocEnd, 0.0, 300.0, 400.0, 1.0), 0.0);
+        assert_eq!(nav_target(NavAction::PageDown, 0.0, 300.0, 400.0, 1.0), 0.0);
+    }
+
+    #[test]
+    fn test_topmost_info_modal_precedence() {
+        // US4 / FR-010 (V14): Escape cierra «Acerca de» antes que «Diagnóstico».
+        assert_eq!(
+            topmost_info_modal(true, true),
+            Some(ModalKind::About),
+            "con ambas, primero «Acerca de»"
+        );
+        assert_eq!(topmost_info_modal(false, true), Some(ModalKind::Diagnostics));
+        assert_eq!(topmost_info_modal(true, false), Some(ModalKind::About));
+        assert_eq!(topmost_info_modal(false, false), None);
+    }
+
+    fn test_app() -> MarkdownViewerApp {
+        MarkdownViewerApp {
+            current_file: None,
+            blocks: Vec::new(),
+            dark_mode: false,
+            debug: false,
+            zoom: 1.0,
+            status_text: String::new(),
+            search_visible: false,
+            search_focus_requested: false,
+            search_query: String::new(),
+            last_search_query: String::new(),
+            search_matches: Vec::new(),
+            search_index: None,
+            search_truncated: false,
+            scroll_to_match: false,
+            show_about_modal: false,
+            show_diagnostics_modal: false,
+            diagnostics_text: String::new(),
+            error_modal: None,
+            pending_large_file: None,
+            heading_anchors: Vec::new(),
+            pending_scroll_to_block: None,
+            footnote_ref_blocks: HashMap::new(),
+            footnote_numbers: HashMap::new(),
+            footnote_section_block: None,
+            registration_state: None,
+            pending_register_confirm: None,
+            registration_info_modal: None,
+            highlight_cache: RefCell::new(HashMap::new()),
+            pending_chars: None,
+            pending_scroll_offset: None,
+            scroll_metrics: (0.0, 0.0, 0.0),
+            toolbar_icon: None,
+        }
+    }
+
+    #[test]
+    fn test_modal_state_gates_navigation_and_escape() {
+        // US3/US4 (V9, V13, V14): los estados de modal desactivan la navegación
+        // y Escape sólo cierra las ventanas de información.
+        let mut app = test_app();
+        assert!(!app.any_modal_open());
+        assert!(nav_allowed_for(false, app.any_modal_open()));
+
+        app.show_about_modal = true;
+        app.search_visible = true;
+        assert!(app.any_modal_open());
+        assert!(!nav_allowed_for(false, app.any_modal_open()), "V9");
+        // Escape cierra la modal, no la búsqueda (FR-010).
+        assert!(app.close_topmost_modal());
+        assert!(!app.show_about_modal);
+        assert!(app.search_visible, "la búsqueda sigue abierta");
+
+        // V13: la modal de error NO se cierra con Escape.
+        app.error_modal = Some("x".into());
+        assert!(app.any_modal_open());
+        assert!(!app.close_topmost_modal());
+        assert!(app.error_modal.is_some());
+
+        // Foco de texto: navegación desactivada (V9).
+        assert!(!nav_allowed_for(true, false));
     }
 }

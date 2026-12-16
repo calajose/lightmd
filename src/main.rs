@@ -1,4 +1,5 @@
 use lightmd::diagnostics;
+use lightmd::registration::APP_ID;
 use lightmd::viewer::{
     load_app_icon, MarkdownViewerApp, APP_NAME, DEFAULT_HEIGHT, DEFAULT_WIDTH,
 };
@@ -181,7 +182,7 @@ fn main() -> ExitCode {
 
     let mut viewport = egui::ViewportBuilder::default()
         .with_title(initial_window_title(VERSION))
-        .with_app_id("Lightmd")
+        .with_app_id(APP_ID)
         .with_inner_size([DEFAULT_WIDTH, DEFAULT_HEIGHT])
         .with_min_inner_size([650.0, 450.0]);
 

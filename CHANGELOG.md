@@ -6,6 +6,36 @@ and this project adheres to [Semantic Versioning][semver].
 [semver]: https://semver.org/
 ## [Unreleased]
 
+## [0.8.2] - 2026-12-16
+
+Quinta entrega de la fase de mantenimiento (spec `010-viewer-ux-adjustments`):
+cuatro ajustes de UX del visor. Cierra las anomalías **A-51** y **A-52**,
+registradas antes de tocar el código, y no añade ninguna dependencia.
+
+### Added
+
+- **Emojis compuestos con representación simplificada** (Opción A): las banderas
+  se dibujan como una única bandera `🏴`, los emojis con modificador de tono
+  como su emoji base y las secuencias unidas como su primer componente. El
+  texto original se conserva intacto para búsqueda (`Ctrl+F`) y copia.
+- **Navegación por teclado del documento**: `↑`/`↓` (una línea), `Re Pág`/`Av
+  Pág` (una página con línea de continuidad) e `Inicio`/`Fin` (extremos del
+  documento). No interfiere con la búsqueda ni con los atajos existentes.
+
+### Fixed
+
+- **Icono de la ventana en Linux** (`A-52`): el identificador de la ventana
+  (`Lightmd`) no coincidía con `lightmd.desktop`, de modo que el compositor
+  (KDE Wayland) mostraba su icono genérico. Ahora `app_id` y `StartupWMClass`
+  son `lightmd`, y `--diagnose` informa de si el `.desktop` y el icono están
+  instalados. *Pendiente de verificación visual en el entorno del negocio.*
+- **Copiar texto devuelve el original** (`A-51`): la selección copiaba el texto
+  de dibujo (con sustituciones de ancho cero); ahora la copia se traduce al
+  texto fuente del documento.
+- **Ventanas «Acerca de» y «Diagnóstico»**: cierre con el aspa estándar de la
+  barra de título y con `Escape` (antes solo con su botón «Cerrar»), con
+  precedencia sobre el cierre de la barra de búsqueda.
+
 ## [0.8.1] - 2026-12-08
 
 Cuarta entrega de la fase de mantenimiento (spec `009-unicode-glyph-coverage`):

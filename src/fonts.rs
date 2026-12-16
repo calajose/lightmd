@@ -111,16 +111,19 @@ pub fn set_missing_chars(chars: std::collections::HashSet<char>) {
 }
 
 /// Texto listo para dibujar: devuelve prestado el original si no hay nada que
-/// sustituir y, si lo hay, una copia con `◻` en los caracteres sin glifo y con
-/// `U+200B` en los invisibles que `epaint` no sabe dibujar (FR-007, FR-010).
-/// El número de caracteres se conserva para no desplazar la búsqueda (FR-011).
+/// sustituir y, si lo hay, una copia con `◻` en los caracteres sin glifo, con
+/// `U+200B` en los invisibles que `epaint` no sabe dibujar (FR-007, FR-010) y
+/// con la representación simplificada de las secuencias compuestas (feature
+/// `010`, FR-001). El número de caracteres se conserva para no desplazar la
+/// búsqueda (FR-011; `data-model.md`: `DisplayMap` I1 e I2).
 pub fn display_text(text: &str) -> Cow<'_, str> {
     let normalize = NORMALIZE.with(|n| n.get());
     MISSING.with(|m| {
         let missing = m.borrow();
         let needs_missing = !missing.is_empty() && text.chars().any(|c| missing.contains(&c));
         let needs_zero_width = normalize && text.chars().any(|c| is_invisible(c) && !epaint_invisible(c));
-        if !needs_missing && !needs_zero_width {
+        let needs_composite = has_composite_sequence(text);
+        if !needs_missing && !needs_zero_width && !needs_composite {
             Cow::Borrowed(text)
         } else {
             Cow::Owned(rewrite_for_display(text, &missing))
@@ -129,22 +132,172 @@ pub fn display_text(text: &str) -> Cow<'_, str> {
 }
 
 fn rewrite_for_display(text: &str, missing: &std::collections::HashSet<char>) -> String {
+    let chars: Vec<char> = text.chars().collect();
     let mut out = String::with_capacity(text.len());
-    for ch in text.chars() {
-        if is_invisible(ch) {
-            if epaint_invisible(ch) {
-                out.push(ch);
-            } else {
-                // Ancho cero real, sin cuadrado (A-48).
-                out.push('\u{200B}');
+    let mut i = 0usize;
+    while i < chars.len() {
+        // Feature 010 / FR-001: cada secuencia compuesta ocupa exactamente un
+        // carácter visible (el representativo) y el resto del rango pasa a
+        // `U+200B`, conservando la longitud en caracteres (`DisplayMap` I1/I2).
+        if let Some((repr, len)) = composite_at(&chars, i) {
+            out.push(char_for_display(repr, missing));
+            for _ in 1..len {
+                out.push(ZERO_WIDTH);
             }
-        } else if missing.contains(&ch) {
-            out.push(REPLACEMENT_CHAR);
+            i += len;
         } else {
-            out.push(ch);
+            out.push(char_for_display(chars[i], missing));
+            i += 1;
         }
     }
     out
+}
+
+fn char_for_display(ch: char, missing: &std::collections::HashSet<char>) -> char {
+    if is_invisible(ch) {
+        if epaint_invisible(ch) {
+            ch
+        } else {
+            // Ancho cero real, sin cuadrado (A-48).
+            ZERO_WIDTH
+        }
+    } else if missing.contains(&ch) {
+        REPLACEMENT_CHAR
+    } else {
+        ch
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Secuencias compuestas (feature `010`; `data-model.md`: `SecuenciaCompuesta`)
+// ---------------------------------------------------------------------------
+
+/// Ancho cero usado como relleno de los caracteres no representativos.
+const ZERO_WIDTH: char = '\u{200B}';
+
+/// Unión de ancho cero (ZWJ) de las secuencias de emoji.
+const ZWJ: char = '\u{200D}';
+
+/// Representación simplificada de una bandera (`SecuenciaCompuesta.representacion`,
+/// research.md R1): verificada en el `cmap` de `resources/lightmd-emoji.ttf`.
+pub const FLAG_GLYPH: char = '\u{1F3F4}';
+
+/// Indicadores regionales de bandera: `U+1F1E6–U+1F1FF`.
+fn is_regional_indicator(c: char) -> bool {
+    matches!(c, '\u{1F1E6}'..='\u{1F1FF}')
+}
+
+/// Modificadores de tono de piel: `U+1F3FB–U+1F3FF`.
+fn is_skin_tone_modifier(c: char) -> bool {
+    matches!(c, '\u{1F3FB}'..='\u{1F3FF}')
+}
+
+/// Componente emoji de una secuencia (base de una unidad). Excluye letras y
+/// signos ASCII/BMP menores para no destruir uniones de texto (p. ej. ZWJ en
+/// escrituras) que no son emoji (`SecuenciaCompuesta.tipo`, V3).
+fn is_emoji_component(c: char) -> bool {
+    (c as u32) >= 0x2190
+}
+
+/// Longitud en caracteres de la secuencia compuesta que empieza en `chars[i]`
+/// junto con su carácter representativo. `None` si no hay secuencia (V3: los
+/// fragmentos incompletos se dejan tal cual). Reglas V1, V2 y V4.
+fn composite_at(chars: &[char], i: usize) -> Option<(char, usize)> {
+    let c0 = chars[i];
+    // Regla 1 — bandera: dos indicadores regionales consecutivos → 🏴.
+    if is_regional_indicator(c0) && chars.get(i + 1).copied().is_some_and(is_regional_indicator) {
+        return Some((FLAG_GLYPH, 2));
+    }
+    if !is_emoji_component(c0) {
+        return None;
+    }
+    // Unidad emoji: base (+ selectores de variación) (+ modificador de tono).
+    let mut j = i + 1;
+    while j < chars.len() && matches!(chars[j], '\u{FE00}'..='\u{FE0F}') {
+        j += 1;
+    }
+    let mut has_tone = false;
+    if j < chars.len() && is_skin_tone_modifier(chars[j]) {
+        has_tone = true;
+        j += 1;
+    }
+    // Regla 3 — secuencia unida: (unidad ZWJ unidad)+
+    let mut joined = false;
+    loop {
+        if !(j + 1 < chars.len() && chars[j] == ZWJ && is_emoji_component(chars[j + 1])) {
+            break;
+        }
+        joined = true;
+        j += 2; // ZWJ + base de la unidad siguiente
+        while j < chars.len() && matches!(chars[j], '\u{FE00}'..='\u{FE0F}') {
+            j += 1;
+        }
+        if j < chars.len() && is_skin_tone_modifier(chars[j]) {
+            j += 1;
+        }
+    }
+    if joined {
+        // Secuencia unida → primer componente (`SecuenciaCompuesta.representacion`).
+        Some((c0, j - i))
+    } else if has_tone {
+        // Regla 2 — modificador de tono → emoji base sin el modificador.
+        Some((c0, j - i))
+    } else {
+        None
+    }
+}
+
+/// ¿Contiene el texto alguna secuencia compuesta que haya que simplificar?
+pub fn has_composite_sequence(text: &str) -> bool {
+    let chars: Vec<char> = text.chars().collect();
+    (0..chars.len()).any(|i| composite_at(&chars, i).is_some())
+}
+
+// ---------------------------------------------------------------------------
+// Registro de copia (feature `010`; `data-model.md`: `EventoCopia`)
+// ---------------------------------------------------------------------------
+//
+// La selección de texto de `egui` copia el texto de **dibujo**; para cumplir
+// FR-003 (y cerrar A-51) se registran los pares (display, fuente) de cada nodo
+// reescrito y, al producirse una copia, se devuelve la ventana equivalente del
+// texto fuente (I1 garantiza la correspondencia de índices de caracteres).
+
+thread_local! {
+    static COPY_PAIRS: std::cell::RefCell<Vec<(String, String)>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Vacía el registro (una vez por fotograma, antes de dibujar).
+pub fn clear_copy_registry() {
+    COPY_PAIRS.with(|p| p.borrow_mut().clear());
+}
+
+/// Registra un nodo cuyo texto de dibujo difiere del fuente.
+pub fn register_copy_pair(display: &str, source: &str) {
+    if display != source {
+        COPY_PAIRS.with(|p| {
+            p.borrow_mut()
+                .push((display.to_string(), source.to_string()))
+        });
+    }
+}
+
+/// Traduce un texto copiado (del dibujo) al texto fuente equivalente.
+/// Devuelve `None` si el fragmento no procede de ningún nodo reescrito (V8).
+pub fn map_copied_text(copied: &str) -> Option<String> {
+    COPY_PAIRS.with(|p| {
+        for (display, source) in p.borrow().iter() {
+            if display == copied {
+                return Some(source.clone());
+            }
+            if let Some(byte) = display.find(copied) {
+                let skip = display[..byte].chars().count();
+                let take = copied.chars().count();
+                return Some(source.chars().skip(skip).take(take).collect());
+            }
+        }
+        None
+    })
 }
 
 /// ¿El documento contiene escrituras CJK? Solo entonces se cargan fuentes del
@@ -438,5 +591,90 @@ mod tests {
         assert!(looks_like_font(b"ttcf...."));
         assert!(!looks_like_font(b""));
         assert!(!looks_like_font(b"not a font"));
+    }
+
+    // -----------------------------------------------------------------------
+    // Secuencias compuestas — feature `010` (V1–V6)
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn test_flag_sequence_becomes_single_flag_glyph() {
+        // V1/V2: 🇪🇸 (2 indicadores regionales) → 🏴 + U+200B, misma longitud.
+        let src = "a\u{1F1EA}\u{1F1F8}b";
+        let out = display_text(src);
+        assert_eq!(out.as_ref(), "a\u{1F3F4}\u{200B}b");
+        assert_eq!(out.chars().count(), src.chars().count(), "I1");
+    }
+
+    #[test]
+    fn test_skin_tone_modifier_becomes_base_emoji() {
+        // V1/V2: 👍🏽 → 👍 + U+200B.
+        let src = "x\u{1F44D}\u{1F3FD}y";
+        let out = display_text(src);
+        assert_eq!(out.as_ref(), "x\u{1F44D}\u{200B}y");
+        assert_eq!(out.chars().count(), src.chars().count(), "I1");
+    }
+
+    #[test]
+    fn test_joined_sequence_becomes_first_component() {
+        // V1/V2: 👨‍👩‍👧 (3 componentes + 2 ZWJ) → 👨 + 4×U+200B.
+        let src = "\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}";
+        let out = display_text(src);
+        assert_eq!(out.as_ref(), "\u{1F468}\u{200B}\u{200B}\u{200B}\u{200B}");
+        assert_eq!(out.chars().count(), src.chars().count(), "I1");
+    }
+
+    #[test]
+    fn test_joined_sequence_with_tones_keeps_first_component() {
+        // 👨🏽‍👩🏽‍👧🏽 → primer componente + resto U+200B.
+        let src = "\u{1F468}\u{1F3FD}\u{200D}\u{1F469}\u{1F3FD}\u{200D}\u{1F467}\u{1F3FD}";
+        let out = display_text(src);
+        assert_eq!(out.chars().count(), src.chars().count(), "I1");
+        assert_eq!(out.chars().next().unwrap(), '\u{1F468}');
+        assert!(out.chars().skip(1).all(|c| c == '\u{200B}'));
+    }
+
+    #[test]
+    fn test_incomplete_sequences_are_untouched() {
+        // V3: modificador suelto, indicador regional suelto y ZWJ colgante.
+        for src in ["a\u{1F3FD}b", "a\u{1F1EA}b", "a\u{200D}"] {
+            assert!(!has_composite_sequence(src), "{src:?}");
+        }
+    }
+
+    #[test]
+    fn test_zwj_between_letters_is_not_a_composite() {
+        // Las uniones que no son emoji no se transforman (letras < U+2190).
+        let src = "a\u{200D}b";
+        assert!(!has_composite_sequence(src));
+    }
+
+    #[test]
+    fn test_variation_selector_only_text_is_not_composite() {
+        // V4: ✈️ no es secuencia compuesta (lo normaliza A-48, no R1).
+        assert!(!has_composite_sequence("\u{2708}\u{FE0F}"));
+    }
+
+    #[test]
+    fn test_plain_text_stays_borrowed() {
+        // V6: sin nada que reescribir, `Cow::Borrowed` (sin copia).
+        assert!(matches!(display_text("texto plano 123"), Cow::Borrowed(_)));
+    }
+
+    #[test]
+    fn test_copy_registry_maps_back_to_source() {
+        // V7/V8: la copia del texto de dibujo vuelve al texto fuente.
+        clear_copy_registry();
+        let src = "a\u{1F1EA}\u{1F1F8}b";
+        let display = display_text(src).to_string();
+        register_copy_pair(&display, src);
+        assert_eq!(
+            map_copied_text("\u{1F3F4}\u{200B}").as_deref(),
+            Some("\u{1F1EA}\u{1F1F8}"),
+        );
+        assert_eq!(map_copied_text(&display).as_deref(), Some(src));
+        // V8: lo que no procede de un nodo reescrito no se toca.
+        assert_eq!(map_copied_text("otro texto"), None);
+        clear_copy_registry();
     }
 }

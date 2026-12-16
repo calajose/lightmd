@@ -94,12 +94,42 @@ fn us4_proportional_covers_simple_emoji() {
 
 #[test]
 fn us4_regional_indicators_have_glyphs() {
-    // FR-008: cada indicador regional se dibuja (la bandera se verá como dos
-    // letras, limitación documentada).
+    // FR-008: cada indicador regional tiene glifo. Desde la feature `010` la
+    // bandera se representa con la forma simplificada 🏴 (Opción A).
     let ctx = ctx_with_fonts();
     let proportional = egui::FontId::proportional(16.0);
     assert!(has(&ctx, &proportional, "\u{1F1EA}"));
     assert!(has(&ctx, &proportional, "\u{1F1F8}"));
+    assert!(has(&ctx, &proportional, "\u{1F3F4}"), "glifo simplificado de bandera");
+}
+
+#[test]
+fn us5_fixture_composites_render_as_single_units() {
+    // Feature `010` / FR-001 (C1.1–C1.3): las secuencias compuestas del
+    // fixture se dibujan como una única forma simplificada, conservando la
+    // longitud en caracteres para búsqueda y copia (FR-002, FR-003).
+    use lightmd::fonts::{display_text, has_composite_sequence};
+
+    let fixture = std::fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/unicode.md"
+    ))
+    .expect("fixture de Unicode");
+    for needle in [
+        "\u{1F44D}\u{1F3FD}",
+        "\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}",
+        "\u{1F1EA}\u{1F1F8}",
+    ] {
+        assert!(fixture.contains(needle), "falta la secuencia {needle:?}");
+    }
+    assert!(has_composite_sequence(&fixture));
+
+    assert_eq!(display_text("\u{1F1EA}\u{1F1F8}").as_ref(), "\u{1F3F4}\u{200B}");
+    assert_eq!(display_text("\u{1F44D}\u{1F3FD}").as_ref(), "\u{1F44D}\u{200B}");
+    assert_eq!(
+        display_text("\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}").as_ref(),
+        "\u{1F468}\u{200B}\u{200B}\u{200B}\u{200B}"
+    );
 }
 
 #[test]
