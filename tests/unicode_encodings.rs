@@ -107,6 +107,7 @@ fn fixture_file_exists_and_covers_scoped_categories() {
         "## Caracteres de caja",
         "## Emojis simples",
         "## Caracteres de ancho cero",
+        "## Secuencias compuestas (feature 010 — Opción A)",
         "## Limitaciones conocidas",
     ] {
         assert!(text.contains(heading), "falta la sección {heading}");
@@ -115,6 +116,12 @@ fn fixture_file_exists_and_covers_scoped_categories() {
         .split("## Limitaciones conocidas")
         .next()
         .expect("sección de alcance");
-    assert!(!scoped.contains("👍🏽"), "las limitaciones van en su sección");
+    // Efecto deliberado de la feature `010` sobre FR-017 de `009` (declarado en
+    // su spec): las secuencias compuestas dejan de ser limitación y pasan a
+    // estar dentro de alcance (SC-001); solo `✘` queda fuera.
     assert!(!scoped.contains('✘'), "las limitaciones van en su sección");
+    assert!(
+        scoped.contains("👍🏽") && scoped.contains("\u{1F1EA}\u{1F1F8}"),
+        "las secuencias compuestas son alcance desde la feature 010"
+    );
 }

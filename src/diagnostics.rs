@@ -72,6 +72,27 @@ pub fn system_report(app_version: &str) -> String {
     lines.push(format!("Sesión {session} ({desktop})"));
     lines.push(format!("DISPLAY {display}"));
     lines.push(format!("WAYLAND_DISPLAY {wayland}"));
+    if cfg!(target_os = "linux") {
+        // Feature `010` / FR-005 (V16): presencia del `.desktop` y del icono
+        // instalados, para diagnosticar la asociación del compositor (A-52).
+        let desktop_entry = crate::registration::applications_dir()
+            .join(crate::registration::DESKTOP_FILE_NAME);
+        let icon = crate::registration::icon_path();
+        lines.push(format!(
+            ".desktop {} ({})",
+            desktop_entry.display(),
+            if desktop_entry.exists() {
+                "instalado"
+            } else {
+                "AUSENTE"
+            }
+        ));
+        lines.push(format!(
+            "Icono {} ({})",
+            icon.display(),
+            if icon.exists() { "instalado" } else { "AUSENTE" }
+        ));
+    }
     lines.push(format!("Log {}", log_file().display()));
     lines.join("\n")
 }
@@ -89,5 +110,16 @@ mod tests {
         assert!(report.contains("Motor Rust"));
         assert!(report.contains("Plataforma"));
         assert!(report.contains("Log "));
+    }
+
+    #[test]
+    fn test_system_report_reports_desktop_integration() {
+        // Feature `010` / V16 (Linux): el informe incluye la presencia del
+        // `.desktop` y del icono instalados (diagnóstico de A-52).
+        if cfg!(target_os = "linux") {
+            let report = system_report(crate::VERSION);
+            assert!(report.contains(".desktop "));
+            assert!(report.contains("Icono "));
+        }
     }
 }
