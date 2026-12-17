@@ -6,6 +6,21 @@ and this project adheres to [Semantic Versioning][semver].
 [semver]: https://semver.org/
 ## [Unreleased]
 
+## [0.8.3] - 2026-12-17
+
+Parche sobre la 0.8.2 (spec `010-viewer-ux-adjustments`): corrige la única
+brecha detectada en la revisión de convergencia. Cierra la anomalía **A-53**,
+registrada antes de tocar el código.
+
+### Fixed
+
+- **Emojis compuestos en bloques de código** (`A-53`): las secuencias
+  compuestas (banderas, modificadores de tono y secuencias unidas) dentro de
+  bloques de código con valla se dibujaban con sus componentes sueltos cuando
+  no había una búsqueda activa; ahora muestran la misma representación
+  simplificada que el resto del documento. El texto original se conserva
+  intacto para búsqueda y copia, y el resaltado de sintaxis no se desplaza.
+
 ## [0.8.2] - 2026-12-16
 
 Quinta entrega de la fase de mantenimiento (spec `010-viewer-ux-adjustments`):
