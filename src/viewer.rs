@@ -1392,37 +1392,60 @@ fn render_code_block(
                                     }
                                     cache.get(&key).cloned().unwrap_or_default()
                                 };
-                                if spans.is_empty() {
-                                    job.append(&code_text, 0.0, format);
-                                } else {
-                                    let mut pos = 0usize;
-                                    for span in &spans {
-                                        if span.start > pos {
-                                            job.append(
-                                                &code_text[pos..span.start],
-                                                0.0,
-                                                format.clone(),
-                                            );
-                                        }
-                                        let mut token_format = format.clone();
-                                        token_format.color = token_color(span.kind, palette);
-                                        job.append(
-                                            &code_text[span.start..span.end],
-                                            0.0,
-                                            token_format,
-                                        );
-                                        pos = span.end;
-                                    }
-                                    if pos < code_text.len() {
-                                        job.append(&code_text[pos..], 0.0, format);
-                                    }
-                                }
+                                job = build_code_job(&code_text, &spans, &format, palette);
                             }
                             ui.add(egui::Label::new(job).extend());
                         });
                 });
         })
         .response
+}
+
+/// Cuerpo del bloque de código listo para dibujar cuando no hay búsqueda
+/// activa. `spans` son rangos de bytes UTF-8 sobre `code_text`
+/// (`src/highlight.rs`, A-05) que colorean los tokens.
+fn build_code_job(
+    code_text: &str,
+    spans: &[crate::highlight::Span],
+    format: &TextFormat,
+    palette: &ThemePalette,
+) -> LayoutJob {
+    // Feature `010` / FR-001 (C1.1 «código», A-53): el texto de dibujo
+    // simplifica las secuencias compuestas igual que el resto del documento,
+    // conservando la longitud en caracteres (`DisplayMap` I1/I2), y el par
+    // (dibujo, fuente) se registra para que la copia devuelva el original
+    // (FR-003, `data-model.md`: `EventoCopia`).
+    let display = fonts::display_text(code_text);
+    let display: &str = display.as_ref();
+    fonts::register_copy_pair(display, code_text);
+    let mut job = LayoutJob::default();
+    if spans.is_empty() {
+        job.append(display, 0.0, format.clone());
+        return job;
+    }
+    // Los spans son bytes sobre `code_text`; se trasladan a `display` por
+    // índice de carácter (I1) para no descolocar los tokens a la vista.
+    let mut display_starts: Vec<usize> = display.char_indices().map(|(b, _)| b).collect();
+    display_starts.push(display.len());
+    let map = |byte: usize| -> usize {
+        let chars = code_text[..byte].chars().count();
+        display_starts[chars]
+    };
+    let mut pos = 0usize;
+    for span in spans {
+        let (start, end) = (map(span.start), map(span.end));
+        if start > pos {
+            job.append(&display[pos..start], 0.0, format.clone());
+        }
+        let mut token_format = format.clone();
+        token_format.color = token_color(span.kind, palette);
+        job.append(&display[start..end], 0.0, token_format);
+        pos = end;
+    }
+    if pos < display.len() {
+        job.append(&display[pos..], 0.0, format.clone());
+    }
+    job
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -3402,6 +3425,53 @@ mod tests {
             sections_with_bg(&job, palette.search_current_bg),
             vec!["\u{1F3F4}\u{200B}"]
         );
+    }
+
+    #[test]
+    fn test_code_block_composites_simplify_without_search() {
+        // T027 / FR-001 (C1.1 «código», A-53): el cuerpo del bloque de código
+        // simplifica las secuencias compuestas también sin búsqueda activa.
+        fonts::clear_copy_registry();
+        let palette = ThemePalette::light();
+        let fmt = TextFormat::default();
+        let code = "echo \u{1F1EA}\u{1F1F8} fin";
+        let job = build_code_job(code, &[], &fmt, &palette);
+        assert_eq!(job_text(&job), "echo \u{1F3F4}\u{200B} fin");
+        // FR-003 / V7: la copia vuelve al texto fuente del bloque.
+        assert_eq!(
+            fonts::map_copied_text("\u{1F3F4}\u{200B}").as_deref(),
+            Some("\u{1F1EA}\u{1F1F8}")
+        );
+        fonts::clear_copy_registry();
+    }
+
+    #[test]
+    fn test_code_block_highlight_spans_stay_aligned() {
+        // T027 / FR-001 (A-53): los spans de resaltado siguen cortando en los
+        // mismos tokens aunque el texto de dibujo se reescribe (I1).
+        fonts::clear_copy_registry();
+        let palette = ThemePalette::light();
+        let fmt = TextFormat::default();
+        // 🇪🇸 (2×4 bytes) + ` + "texto"`; el token de cadena son los bytes 11..18.
+        let code = "\u{1F1EA}\u{1F1F8} + \"texto\"";
+        let spans = [crate::highlight::Span {
+            start: 11,
+            end: 18,
+            kind: crate::highlight::TokenKind::String,
+        }];
+        let job = build_code_job(code, &spans, &fmt, &palette);
+        assert_eq!(job_text(&job), "\u{1F3F4}\u{200B} + \"texto\"");
+        assert_eq!(job.sections.len(), 2, "plano + token");
+        assert_eq!(
+            &job.text[job.sections[0].byte_range.clone()],
+            "\u{1F3F4}\u{200B} + "
+        );
+        assert_eq!(&job.text[job.sections[1].byte_range.clone()], "\"texto\"");
+        assert_eq!(
+            job.sections[1].format.color,
+            token_color(crate::highlight::TokenKind::String, &palette)
+        );
+        fonts::clear_copy_registry();
     }
 
     #[test]
