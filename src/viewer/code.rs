@@ -23,7 +23,7 @@ pub(super) fn render_code_block(
     let frame = egui::Frame::NONE
         .fill(palette.code_bg)
         .corner_radius(CornerRadius::same(6))
-        .stroke(Stroke::new(1.0, palette.code_border));
+        .stroke(Stroke::new(1.0f32, palette.code_border));
 
     frame
         .show(ui, |ui| {

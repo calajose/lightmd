@@ -567,7 +567,7 @@ impl eframe::App for MarkdownViewerApp {
                 egui::Frame::NONE
                     .fill(palette.surface_bg)
                     .inner_margin(Margin::symmetric(10, 6))
-                    .stroke(Stroke::new(1.0, palette.table_border)),
+                    .stroke(Stroke::new(1.0f32, palette.table_border)),
             )
             .show(ctx, |ui| {
                 self.render_toolbar(ctx, ui, &palette);
@@ -582,7 +582,7 @@ impl eframe::App for MarkdownViewerApp {
                 egui::Frame::NONE
                     .fill(palette.surface_bg)
                     .inner_margin(Margin::symmetric(10, 4))
-                    .stroke(Stroke::new(1.0, palette.table_border)),
+                    .stroke(Stroke::new(1.0f32, palette.table_border)),
             )
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
@@ -615,7 +615,7 @@ impl eframe::App for MarkdownViewerApp {
                 .show(ctx, |ui| {
                     egui::Frame::NONE
                         .fill(palette.surface_bg)
-                        .stroke(Stroke::new(2.0, palette.link_fg))
+                        .stroke(Stroke::new(2.0f32, palette.link_fg))
                         .corner_radius(CornerRadius::same(10))
                         .inner_margin(Margin::same(18))
                         .show(ui, |ui| {

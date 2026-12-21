@@ -51,7 +51,7 @@ pub(super) fn render_table_block(
         .show(ui, |ui| {
             let outer_frame = egui::Frame::NONE
                 .corner_radius(CornerRadius::same(6))
-                .stroke(Stroke::new(1.0, palette.table_border))
+                .stroke(Stroke::new(1.0f32, palette.table_border))
                 .fill(palette.table_row_even_bg);
 
             outer_frame
@@ -251,13 +251,13 @@ pub(super) fn render_table_row_cells(
                 Pos2::new(acc_x, row_rect.min.y),
                 Pos2::new(acc_x, row_rect.max.y),
             ],
-            Stroke::new(1.0, palette.table_border),
+            Stroke::new(1.0f32, palette.table_border),
         );
     }
 
     // Pintar línea divisoria inferior (más marcada en la cabecera)
     if draw_bottom_border {
-        let stroke_w = if is_header { 1.5 } else { 1.0 };
+        let stroke_w = if is_header { 1.5f32 } else { 1.0f32 };
         ui.painter().line_segment(
             [
                 Pos2::new(row_rect.min.x, row_rect.max.y),

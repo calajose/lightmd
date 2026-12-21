@@ -108,18 +108,31 @@ fn uri_scheme(target: &str) -> Option<String> {
 /// `file://servidor/recurso` → `//servidor/recurso` (recurso en red).
 fn file_target_to_path(rest: &str) -> PathBuf {
     let resolved = if let Some(stripped) = rest.strip_prefix("//") {
-        let (authority, path) = match stripped.find('/') {
-            Some(idx) => (&stripped[..idx], &stripped[idx..]),
-            None => (stripped, ""),
-        };
-        if authority.is_empty() || authority.eq_ignore_ascii_case("localhost") {
-            path.to_string()
+        // `file://C:\ruta` (Windows): lo que sigue a `//` es la propia ruta
+        // con unidad de disco, no un host.
+        let is_drive_path = stripped.as_bytes().get(1).is_some_and(|b| *b == b':')
+            && stripped.starts_with(|c: char| c.is_ascii_alphabetic());
+        if is_drive_path {
+            stripped.to_string()
         } else {
-            format!("//{authority}{path}")
+            let (authority, path) = match stripped.find('/') {
+                Some(idx) => (&stripped[..idx], &stripped[idx..]),
+                None => (stripped, ""),
+            };
+            if authority.is_empty() || authority.eq_ignore_ascii_case("localhost") {
+                path.to_string()
+            } else {
+                format!("//{authority}{path}")
+            }
         }
     } else {
         rest.to_string()
     };
+    // `file:///C:/x` → `/C:/x`: la barra inicial no forma parte de la ruta.
+    let bytes = resolved.as_bytes();
+    if bytes.len() >= 3 && bytes[0] == b'/' && bytes[1].is_ascii_alphabetic() && bytes[2] == b':' {
+        return PathBuf::from(&resolved[1..]);
+    }
     PathBuf::from(resolved)
 }
 

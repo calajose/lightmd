@@ -736,10 +736,7 @@ fn parse_list(
     let mut tight = true;
     let mut j = start;
 
-    loop {
-        let Some(marker) = parse_list_marker(&lines[j]) else {
-            break;
-        };
+    while let Some(marker) = parse_list_marker(&lines[j]) {
         if marker.ordered != ordered {
             break;
         }

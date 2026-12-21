@@ -454,12 +454,12 @@ pub(super) fn base_text_format(
         format.italics = true;
     }
     if style.strike {
-        format.strikethrough = Stroke::new(1.2, palette.muted_fg);
+        format.strikethrough = Stroke::new(1.2f32, palette.muted_fg);
         format.color = palette.muted_fg;
     }
     if style.link {
         format.color = palette.link_fg;
-        format.underline = Stroke::new(1.0, palette.link_fg);
+        format.underline = Stroke::new(1.0f32, palette.link_fg);
     }
     format
 }
@@ -505,7 +505,7 @@ pub(super) fn render_block(
             let (rect, _) = ui.allocate_exact_size(Vec2::new(avail_w, 2.0), Sense::hover());
             ui.painter().line_segment(
                 [rect.left_center(), rect.right_center()],
-                Stroke::new(1.2, palette.table_border),
+                Stroke::new(1.2f32, palette.table_border),
             );
             ui.add_space(8.0 * zoom);
             None
@@ -535,7 +535,7 @@ pub(super) fn render_block(
                 let (rect, _) = ui.allocate_exact_size(Vec2::new(avail_w, 3.0), Sense::hover());
                 ui.painter().line_segment(
                     [rect.left_center(), rect.right_center()],
-                    Stroke::new(1.0, palette.table_border),
+                    Stroke::new(1.0f32, palette.table_border),
                 );
             }
             ui.add_space(bottom_space);
@@ -713,7 +713,7 @@ pub(super) fn render_block(
             let (rect, _) = ui.allocate_exact_size(Vec2::new(avail_w, 2.0), Sense::hover());
             ui.painter().line_segment(
                 [rect.left_center(), rect.right_center()],
-                Stroke::new(1.0, palette.table_border),
+                Stroke::new(1.0f32, palette.table_border),
             );
             ui.add_space(6.0 * zoom);
             for note in notes {
