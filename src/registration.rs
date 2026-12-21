@@ -443,7 +443,11 @@ pub fn plan_windows_register(
             Some(WINDOWS_PROG_ID),
             "",
         ),
-        reg_add(WINDOWS_CAPABILITIES.to_string(), Some("ApplicationName"), "LightMD Viewer"),
+        reg_add(
+            WINDOWS_CAPABILITIES.to_string(),
+            Some("ApplicationName"),
+            "LightMD Viewer",
+        ),
         reg_add(
             WINDOWS_CAPABILITIES.to_string(),
             Some("ApplicationDescription"),
@@ -551,10 +555,7 @@ fn run_command(program: &str, args: &[String]) -> Result<std::process::Output, S
 fn run_capture(program: &str, args: &[String]) -> Result<String, String> {
     let output = run_command(program, args)?;
     if !output.status.success() {
-        return Err(format!(
-            "{program} terminó con estado {}",
-            output.status
-        ));
+        return Err(format!("{program} terminó con estado {}", output.status));
     }
     Ok(String::from_utf8_lossy(&output.stdout).into_owned())
 }
@@ -645,9 +646,7 @@ pub fn prepare_register() -> Result<RegisterPlanOutcome, String> {
         let existing = match fs::read_to_string(&desktop) {
             Ok(content) => Some(content),
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
-            Err(err) => {
-                return Err(format!("No se pudo leer {}: {err}", desktop.display()))
-            }
+            Err(err) => return Err(format!("No se pudo leer {}: {err}", desktop.display())),
         };
         let args = vec![
             "query".to_string(),
@@ -689,9 +688,7 @@ pub fn prepare_unregister() -> Result<UnregisterPlanOutcome, String> {
         let content = match fs::read_to_string(&path) {
             Ok(content) => Some(content),
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
-            Err(err) => {
-                return Err(format!("No se pudo leer {}: {err}", path.display()))
-            }
+            Err(err) => return Err(format!("No se pudo leer {}: {err}", path.display())),
         };
         Ok(plan_linux_unregister(&path, content.as_deref()))
     }
@@ -699,15 +696,13 @@ pub fn prepare_unregister() -> Result<UnregisterPlanOutcome, String> {
     #[cfg(target_os = "windows")]
     {
         if !env::consts::OS.eq_ignore_ascii_case("windows") {
-            return Err("El registro automático solo está disponible en Linux y Windows"
-                .to_string());
+            return Err(
+                "El registro automático solo está disponible en Linux y Windows".to_string(),
+            );
         }
         let progid_exists = run_capture(
             "reg.exe",
-            &[
-                "query".to_string(),
-                classes_key(WINDOWS_PROG_ID),
-            ],
+            &["query".to_string(), classes_key(WINDOWS_PROG_ID)],
         )
         .is_ok();
         Ok(plan_windows_unregister(
@@ -741,9 +736,8 @@ fn execute_actions(actions: &[RegAction]) -> Result<(), String> {
             }
             RegAction::WriteFile { path, bytes } => {
                 if let Some(parent) = path.parent() {
-                    fs::create_dir_all(parent).map_err(|err| {
-                        format!("No se pudo crear {}: {err}", parent.display())
-                    })?;
+                    fs::create_dir_all(parent)
+                        .map_err(|err| format!("No se pudo crear {}: {err}", parent.display()))?;
                 }
                 fs::write(path, bytes)
                     .map_err(|err| format!("No se pudo escribir {}: {err}", path.display()))?;
@@ -875,7 +869,9 @@ mod tests {
         assert!(is_lightmd_owned_desktop(
             "[Desktop Entry]\nExec=\"/opt/lightmd\" %f"
         ));
-        assert!(!is_lightmd_owned_desktop("[Desktop Entry]\nExec=firefox %u"));
+        assert!(!is_lightmd_owned_desktop(
+            "[Desktop Entry]\nExec=firefox %u"
+        ));
         assert!(!is_lightmd_owned_desktop(""));
     }
 
@@ -900,7 +896,10 @@ mod tests {
         let input = "text/markdown=lightmd.desktop;other.desktop;\r\ntext/plain=x.desktop\r\n";
         let (out, changed) = mimeapps_without_lightmd(input);
         assert!(changed);
-        assert_eq!(out, "text/markdown=other.desktop;\r\ntext/plain=x.desktop\r\n");
+        assert_eq!(
+            out,
+            "text/markdown=other.desktop;\r\ntext/plain=x.desktop\r\n"
+        );
     }
 
     #[test]
@@ -913,14 +912,8 @@ mod tests {
 
     #[test]
     fn test_plan_linux_register_ready() {
-        let outcome = plan_linux_register(
-            Path::new("/opt/lightmd"),
-            &apps(),
-            &icon(),
-            None,
-            false,
-            "",
-        );
+        let outcome =
+            plan_linux_register(Path::new("/opt/lightmd"), &apps(), &icon(), None, false, "");
         let RegisterPlanOutcome::Ready { actions, feedback } = outcome else {
             panic!("se esperaba Ready");
         };
@@ -1034,8 +1027,7 @@ mod tests {
 
     #[test]
     fn test_plan_windows_register_claims_free_extension() {
-        let outcome =
-            plan_windows_register(Path::new("C:\\LightMD\\lightmd.exe"), None, None);
+        let outcome = plan_windows_register(Path::new("C:\\LightMD\\lightmd.exe"), None, None);
         let RegisterPlanOutcome::Ready { actions, feedback } = outcome else {
             panic!("se esperaba Ready");
         };

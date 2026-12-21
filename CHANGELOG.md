@@ -6,6 +6,81 @@ and this project adheres to [Semantic Versioning][semver].
 [semver]: https://semver.org/
 ## [Unreleased]
 
+## [0.9.0] - 2026-12-21
+
+Quinta entrega de la fase de mantenimiento (spec `011-hardening-performance`):
+apertura segura de enlaces, fluidez con documentos grandes, recarga automática,
+CI en cada push, refactor del visor y mitigación del arrastre en Wayland.
+Cierra las anomalías **A-56…A-64 y A-66** (registradas antes de tocar el
+código) y deja **A-65** registrada como bloqueada por una dependencia
+upstream, sin dependencias nuevas.
+
+### Security
+
+- **Apertura segura de enlaces (US1, cierra A-56, A-57 y A-58)**: todo clic en
+  un enlace pasa por una clasificación previa (`classify_link`):
+  - Los destinos ejecutables o de script (lista de extensiones común a todas
+    las plataformas más el permiso de ejecución en Unix) piden confirmación en
+    un modal con la ruta canónica completa; «Cancelar» es la opción por
+    defecto y Enter/Esc cancelan.
+  - Solo `http`, `https` y `mailto` se abren sin confirmación como URL
+    externa; cualquier otro esquema (`smb:`, `ms-msdt:`, `search-ms:`,
+    `javascript:`, …) se bloquea con aviso en la barra de estado.
+  - `file:` se trata como ruta local con las mismas reglas.
+  - Las rutas y anclas percent-encoded (`mi%20informe.md#secci%C3%B3n`) se
+    decodifican con `std` y resuelven al fichero real.
+  - Un documento Markdown con permiso de ejecución se abre en el visor, nunca
+    se ejecuta.
+
+### Performance
+
+- **Fluidez con documentos grandes (US2, cierra A-59 y A-60)**:
+  - Virtualización por bloque: solo se maquetan los bloques visibles más un
+    margen de una pantalla; el resto ocupa el espacio de su altura cacheada
+    (invalidada al cambiar zoom, tema, ancho, búsqueda o documento). Con el
+    fixture de ~5 MB / 190.000 bloques el fotograma pasa de 118–129 ms (v0.8.3)
+    a ~4 ms de media (medición en el portátil de referencia, 2026-12-21).
+  - Carga en segundo plano para ficheros de más de 1 MB: la lectura y el
+    parseo se hacen en un hilo aparte, la interfaz muestra «Cargando…» y
+    sigue respondiendo, y Esc cancela la carga conservando el documento
+    anterior.
+
+### Added
+
+- **Recarga automática (US3, cierra A-61)**: flag `--watch` y opción de menú
+  «Opciones → Recargar automáticamente» (desactivada por defecto, sin
+  persistencia). El visor sondea el fichero cada ~500 ms y se recarga solo en
+  ≤ 1,5 s, conservando la posición de scroll proporcional y la búsqueda
+  activa; si el scroll estaba al final se permanece al final (estilo
+  `tail -f`). Si el fichero desaparece se avisa sin perder el documento y el
+  sondeo continúa; si crece por encima de 8 MB aparece el modal de tamaño y
+  la recarga automática queda en pausa hasta la decisión del usuario.
+- **CI en cada push y PR (US4, cierra A-62)**: nuevo workflow
+  `.github/workflows/ci.yml` con `cargo fmt --check`, `cargo clippy -D
+  warnings` y `cargo test --locked` en Ubuntu y Windows, más un job de MSRV
+  con la toolchain declarada. `release.yml` ejecuta los tests también en
+  Windows antes de publicar.
+- **Diagnóstico del arrastre (US6, mitigación de A-65)**: `--diagnose` informa
+  de si el arrastre de ficheros está disponible en el backend activo (en
+  Wayland nativo no: limitación de `winit 0.30`; el workaround
+  `LIGHTMD_BACKEND=x11` ya estaba documentado y se conserva). US6-AC4 queda
+  condicional a un `eframe` con winit ≥ 0.31 (decisión del negocio
+  2026-12-21).
+
+### Changed
+
+- **Refactor sin cambio de comportamiento (US5, cierra A-63 y A-64)**: el
+  monolito `src/viewer.rs` (3.781 líneas) se dividió en `src/viewer/`
+  (`mod`, `app`, `shortcuts`, `modals`, `document`, `table`, `code`,
+  `inline_render`, `search`; cada fichero ≤ 900 líneas) y la codificación se
+  extrajo a `src/encoding.rs`. La API pública (`lightmd::viewer::*`,
+  `decode_file_bytes`, `WINDOWS_1252_HIGH`) se preserva. `AGENTS.md` refleja
+  ahora el estado real del código (tests, inline anidado, estructura).
+- **MSRV 1.80 → 1.89 (cierra A-66)**: el MSRV declarado era imposible
+  (`egui/eframe 0.31.1` exigen 1.81 y el árbol de dependencias bloqueado llega
+  a 1.89). Decisión del negocio del 2026-12-21: declarar el mínimo que
+  construye el árbol, verificado con `cargo +1.89 test --locked`.
+
 ## [0.8.3] - 2026-12-17
 
 Parche sobre la 0.8.2 (spec `010-viewer-ux-adjustments`): corrige la única
