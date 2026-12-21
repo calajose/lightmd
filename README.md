@@ -2,7 +2,7 @@
 
 Visor Markdown ultraligero y nativo construido en **Rust** con **`egui` / `eframe`**.
 
-**Versión actual: [`v0.8.3`](https://github.com/calajose/lightmd/releases/tag/v0.8.3)**
+**Versión actual: [`v0.9.0`](https://github.com/calajose/lightmd/releases/tag/v0.9.0)**
 — ver el [CHANGELOG](./CHANGELOG.md) para el detalle de cada entrega.
 
 El **mismo código fuente** compila para Linux (Wayland y X11) y para Windows, ambos en
@@ -50,11 +50,14 @@ De ahí que LightMD sea un **visor**, no un organizador ni un editor:
 - **Sintaxis Markdown ampliada:** escapes con `\` para puntuación ASCII (`\*`, `\|`, `` \` ``), cercas de código `~~~` y de cuatro o más acentos graves, encabezados Setext (`Título` + `===` / `---`) y títulos opcionales en enlaces e imágenes (`[guía](doc.md "Guía de uso")`), con destinos entre `<...>` y paréntesis balanceados. El título se muestra como tooltip y no se indexa en la búsqueda.
 - **Menú «Opciones»:** registra LightMD como visor por defecto de `.md` o anula el registro desde la propia aplicación, respetando las asociaciones de otros programas. En Linux pide confirmación antes de reemplazar otro visor y nunca borra el lanzador ni el icono; en Windows, si otro visor ya es el predeterminado, indica cómo elegir LightMD en Configuración.
 - **Apertura por arrastre:** arrastra un archivo Markdown sobre la ventana (con el aviso «Suelta para abrir»). Si sueltas varios, se abre el primero y se avisa de los ignorados. En Wayland nativo requiere arrancar con `LIGHTMD_BACKEND=x11` (ver nota en «Uso»).
+- **Apertura segura de enlaces:** los enlaces a ejecutables o scripts piden confirmación mostrando la ruta canónica («Cancelar» por defecto), solo `http`, `https` y `mailto` se abren sin confirmar y los esquemas peligrosos (`smb:`, `ms-msdt:`, …) se bloquean con aviso. Las rutas percent-encoded (`mi%20informe.md#sección`) resuelven al fichero real.
+- **Recarga automática (`--watch` o menú «Opciones»):** pensada para vigilar logs y salidas de herramientas: el visor detecta el cambio en ≤ 1,5 s, conserva la posición de lectura y la búsqueda, y si estabas al final se queda al final (estilo `tail -f`). Sin persistencia: es una opción de sesión.
+- **Fluidez con documentos grandes:** solo se maquetan los bloques visibles (virtualización con caché de alturas) y los ficheros de más de 1 MB se cargan en un hilo aparte, con indicador «Cargando…» y cancelación con Esc.
 - **Tablas gráficas nativas**: bordes redondeados, cabecera destacada, *zebra striping*, líneas divisorias vectoriales de 1 px, alineación por columna (`:---`, `:---:`, `---:`), formato Markdown inline dentro de las celdas, ajuste multilínea y scroll horizontal por tabla.
 - Modo claro y oscuro con autodetección del tema del sistema y cambio en vivo (`Ctrl+D`).
 - Búsqueda rápida en el documento con resaltado y desplazamiento automático (`Ctrl+F`).
 - Control de zoom (`Ctrl++`, `Ctrl+-`, `Ctrl+0`) y recarga rápida (`F5`).
-- Diagnóstico integrado (`--diagnose`, `--debug` y menú **Ayuda → Diagnóstico**).
+- Diagnóstico integrado (`--diagnose`, `--debug` y menú **Ayuda → Diagnóstico**); `--diagnose` informa también de si el arrastre de ficheros está disponible en el backend activo.
 - **CLI amable:** con varios archivos sólo se abre el primero y se avisa en `stderr`, sin alterar el código de salida.
 
 ### Sintaxis Markdown soportada (CommonMark/GFM)
@@ -271,6 +274,9 @@ lightmd --diagnose
 
 # Registrar métricas de render en ~/.local/state/lightmd/lightmd.log
 lightmd --debug informe.md
+
+# Vigilar un fichero: recarga automática al cambiarlo (logs, salidas de herramientas)
+lightmd --watch informe.md
 ```
 
 > **Nota sobre `---`:** una línea `---` inmediatamente debajo de un párrafo se

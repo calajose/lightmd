@@ -47,13 +47,13 @@ pub struct LangSpec {
 const RUST_KEYWORDS: &[&str] = &[
     "as", "async", "await", "break", "const", "continue", "crate", "dyn", "else", "enum", "extern",
     "false", "fn", "for", "if", "impl", "in", "let", "loop", "match", "mod", "move", "mut", "pub",
-    "ref", "return", "self", "Self", "static", "struct", "super", "trait", "true", "type", "unsafe",
-    "use", "where", "while",
+    "ref", "return", "self", "Self", "static", "struct", "super", "trait", "true", "type",
+    "unsafe", "use", "where", "while",
 ];
 const RUST_TYPES: &[&str] = &[
     "bool", "char", "f32", "f64", "i8", "i16", "i32", "i64", "i128", "isize", "str", "u8", "u16",
-    "u32", "u64", "u128", "usize", "String", "Vec", "Option", "Result", "Box", "Rc", "Arc", "HashMap",
-    "HashSet",
+    "u32", "u64", "u128", "usize", "String", "Vec", "Option", "Result", "Box", "Rc", "Arc",
+    "HashMap", "HashSet",
 ];
 
 const PY_KEYWORDS: &[&str] = &[
@@ -67,10 +67,47 @@ const PY_TYPES: &[&str] = &[
 ];
 
 const JS_KEYWORDS: &[&str] = &[
-    "async", "await", "break", "case", "catch", "class", "const", "continue", "debugger", "default",
-    "delete", "do", "else", "export", "extends", "false", "finally", "for", "function", "if",
-    "import", "in", "instanceof", "let", "new", "null", "return", "static", "super", "switch",
-    "this", "throw", "true", "try", "typeof", "undefined", "var", "void", "while", "with", "yield",
+    "async",
+    "await",
+    "break",
+    "case",
+    "catch",
+    "class",
+    "const",
+    "continue",
+    "debugger",
+    "default",
+    "delete",
+    "do",
+    "else",
+    "export",
+    "extends",
+    "false",
+    "finally",
+    "for",
+    "function",
+    "if",
+    "import",
+    "in",
+    "instanceof",
+    "let",
+    "new",
+    "null",
+    "return",
+    "static",
+    "super",
+    "switch",
+    "this",
+    "throw",
+    "true",
+    "try",
+    "typeof",
+    "undefined",
+    "var",
+    "void",
+    "while",
+    "with",
+    "yield",
 ];
 const JS_TYPES: &[&str] = &[
     "Array", "Boolean", "Date", "Error", "Map", "Math", "Number", "Object", "Promise", "RegExp",
@@ -78,15 +115,49 @@ const JS_TYPES: &[&str] = &[
 ];
 
 const C_KEYWORDS: &[&str] = &[
-    "auto", "break", "case", "const", "continue", "default", "do", "else", "enum", "extern", "for",
-    "goto", "if", "inline", "register", "return", "sizeof", "static", "struct", "switch", "typedef",
-    "union", "volatile", "while", "class", "namespace", "new", "delete", "public", "private",
-    "protected", "template", "this", "throw", "try", "catch", "using", "virtual",
+    "auto",
+    "break",
+    "case",
+    "const",
+    "continue",
+    "default",
+    "do",
+    "else",
+    "enum",
+    "extern",
+    "for",
+    "goto",
+    "if",
+    "inline",
+    "register",
+    "return",
+    "sizeof",
+    "static",
+    "struct",
+    "switch",
+    "typedef",
+    "union",
+    "volatile",
+    "while",
+    "class",
+    "namespace",
+    "new",
+    "delete",
+    "public",
+    "private",
+    "protected",
+    "template",
+    "this",
+    "throw",
+    "try",
+    "catch",
+    "using",
+    "virtual",
 ];
 const C_TYPES: &[&str] = &[
     "bool", "char", "double", "float", "int", "long", "short", "signed", "size_t", "unsigned",
-    "void", "wchar_t", "int8_t", "int16_t", "int32_t", "int64_t", "uint8_t", "uint16_t", "uint32_t",
-    "uint64_t", "std", "string", "vector",
+    "void", "wchar_t", "int8_t", "int16_t", "int32_t", "int64_t", "uint8_t", "uint16_t",
+    "uint32_t", "uint64_t", "std", "string", "vector",
 ];
 
 const SHELL_KEYWORDS: &[&str] = &[
@@ -96,28 +167,120 @@ const SHELL_KEYWORDS: &[&str] = &[
 ];
 
 const SQL_KEYWORDS: &[&str] = &[
-    "add", "all", "alter", "and", "any", "as", "asc", "begin", "between", "by", "case", "check",
-    "column", "commit", "constraint", "create", "database", "default", "delete", "desc", "distinct",
-    "drop", "else", "end", "exists", "from", "group", "having", "in", "index", "insert", "into",
-    "is", "join", "key", "left", "like", "limit", "not", "null", "on", "or", "order", "outer",
-    "primary", "references", "right", "rollback", "select", "set", "table", "then", "union",
-    "unique", "update", "values", "view", "when", "where",
+    "add",
+    "all",
+    "alter",
+    "and",
+    "any",
+    "as",
+    "asc",
+    "begin",
+    "between",
+    "by",
+    "case",
+    "check",
+    "column",
+    "commit",
+    "constraint",
+    "create",
+    "database",
+    "default",
+    "delete",
+    "desc",
+    "distinct",
+    "drop",
+    "else",
+    "end",
+    "exists",
+    "from",
+    "group",
+    "having",
+    "in",
+    "index",
+    "insert",
+    "into",
+    "is",
+    "join",
+    "key",
+    "left",
+    "like",
+    "limit",
+    "not",
+    "null",
+    "on",
+    "or",
+    "order",
+    "outer",
+    "primary",
+    "references",
+    "right",
+    "rollback",
+    "select",
+    "set",
+    "table",
+    "then",
+    "union",
+    "unique",
+    "update",
+    "values",
+    "view",
+    "when",
+    "where",
 ];
 const SQL_TYPES: &[&str] = &[
-    "bigint", "blob", "boolean", "char", "date", "decimal", "double", "float", "int", "integer",
-    "numeric", "real", "smallint", "text", "time", "timestamp", "varchar",
+    "bigint",
+    "blob",
+    "boolean",
+    "char",
+    "date",
+    "decimal",
+    "double",
+    "float",
+    "int",
+    "integer",
+    "numeric",
+    "real",
+    "smallint",
+    "text",
+    "time",
+    "timestamp",
+    "varchar",
 ];
 
 const MARKDOWN_KEYWORDS: &[&str] = &["true", "false", "null"];
 const HTML_KEYWORDS: &[&str] = &[
-    "html", "head", "body", "div", "span", "a", "p", "h1", "h2", "h3", "h4", "h5", "h6", "ul", "ol",
-    "li", "table", "tr", "td", "th", "thead", "tbody", "form", "input", "button", "script", "style",
-    "link", "meta", "title", "img", "section", "article", "nav", "main", "header", "footer",
+    "html", "head", "body", "div", "span", "a", "p", "h1", "h2", "h3", "h4", "h5", "h6", "ul",
+    "ol", "li", "table", "tr", "td", "th", "thead", "tbody", "form", "input", "button", "script",
+    "style", "link", "meta", "title", "img", "section", "article", "nav", "main", "header",
+    "footer",
 ];
 const CSS_KEYWORDS: &[&str] = &[
-    "color", "background", "background-color", "display", "flex", "grid", "margin", "padding",
-    "border", "font", "font-size", "font-family", "width", "height", "position", "top", "left",
-    "right", "bottom", "important", "none", "block", "inline", "absolute", "relative", "fixed",
+    "color",
+    "background",
+    "background-color",
+    "display",
+    "flex",
+    "grid",
+    "margin",
+    "padding",
+    "border",
+    "font",
+    "font-size",
+    "font-family",
+    "width",
+    "height",
+    "position",
+    "top",
+    "left",
+    "right",
+    "bottom",
+    "important",
+    "none",
+    "block",
+    "inline",
+    "absolute",
+    "relative",
+    "fixed",
 ];
 
 fn spec_for(language: &str) -> Option<LangSpec> {
@@ -312,11 +475,7 @@ fn lex(code: &str, spec: &LangSpec) -> Vec<Span> {
 
         // Número.
         if ch.is_ascii_digit()
-            || (ch == '.'
-                && rest[1..]
-                    .chars()
-                    .next()
-                    .is_some_and(|c| c.is_ascii_digit()))
+            || (ch == '.' && rest[1..].chars().next().is_some_and(|c| c.is_ascii_digit()))
         {
             let end = scan_number(code, i);
             push_span(&mut spans, i, end, TokenKind::Number);
@@ -360,8 +519,7 @@ fn push_span(spans: &mut Vec<Span>, start: usize, end: usize, kind: TokenKind) {
 
 fn scan_string(code: &str, start: usize, quote: char) -> usize {
     let mut escaped = false;
-    let mut iter = code[start + quote.len_utf8()..].char_indices();
-    while let Some((off, ch)) = iter.next() {
+    for (off, ch) in code[start + quote.len_utf8()..].char_indices() {
         if escaped {
             escaped = false;
             continue;
@@ -381,10 +539,7 @@ fn scan_number(code: &str, start: usize) -> usize {
     let bytes = code.as_bytes();
     let mut i = start;
     if bytes.get(i) == Some(&b'0')
-        && matches!(
-            bytes.get(i + 1).copied(),
-            Some(b'x' | b'X' | b'b' | b'o')
-        )
+        && matches!(bytes.get(i + 1).copied(), Some(b'x' | b'X' | b'b' | b'o'))
     {
         i += 2;
         while i < bytes.len() && (bytes[i].is_ascii_hexdigit() || bytes[i] == b'_') {
@@ -469,7 +624,10 @@ mod tests {
     #[test]
     fn test_normalize_language_aliases() {
         assert_eq!(normalize_language("rs").as_deref(), Some("rust"));
-        assert_eq!(normalize_language("TypeScript").as_deref(), Some("javascript"));
+        assert_eq!(
+            normalize_language("TypeScript").as_deref(),
+            Some("javascript")
+        );
         assert_eq!(normalize_language("yml").as_deref(), Some("yaml"));
         assert_eq!(normalize_language("c++").as_deref(), Some("c"));
         assert_eq!(normalize_language(""), None);

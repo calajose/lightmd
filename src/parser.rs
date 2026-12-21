@@ -164,8 +164,7 @@ impl Block {
                     headers.iter().map(|c| inline_visible_text(c)).collect();
                 parts.push(header_str.join("\n"));
                 for row in rows.iter().take(MAX_TABLE_ROWS) {
-                    let row_str: Vec<String> =
-                        row.iter().map(|c| inline_visible_text(c)).collect();
+                    let row_str: Vec<String> = row.iter().map(|c| inline_visible_text(c)).collect();
                     parts.push(row_str.join("\n"));
                 }
                 parts.join("\n")
@@ -364,10 +363,7 @@ fn collect_footnote_order(blocks: &[Block], order: &mut Vec<String>) {
                 }
             }
             Block::FootnoteSection { .. } => {}
-            Block::CodeBlock { .. }
-            | Block::Html(_)
-            | Block::HorizontalRule
-            | Block::Blank => {}
+            Block::CodeBlock { .. } | Block::Html(_) | Block::HorizontalRule | Block::Blank => {}
         }
     }
 }
@@ -412,10 +408,7 @@ fn assign_footnote_numbers(blocks: &mut [Block], numbers: &HashMap<String, usize
                 }
             }
             Block::FootnoteSection { .. } => {}
-            Block::CodeBlock { .. }
-            | Block::Html(_)
-            | Block::HorizontalRule
-            | Block::Blank => {}
+            Block::CodeBlock { .. } | Block::Html(_) | Block::HorizontalRule | Block::Blank => {}
         }
     }
 }
@@ -457,7 +450,8 @@ pub fn parse_markdown(markdown: &str) -> Vec<Block> {
             continue;
         }
         let content = raw_lines.join("\n");
-        let parsed = crate::block::parse_fragment(&content, &output.link_refs, &output.footnote_ids);
+        let parsed =
+            crate::block::parse_fragment(&content, &output.link_refs, &output.footnote_ids);
         footnote_defs.insert(id.clone(), parsed);
     }
 
@@ -537,7 +531,10 @@ mod tests {
             parse_inline("*italic*"),
             vec![InlineNode::Italic(text("italic"))]
         );
-        assert_eq!(parse_inline("`code`"), vec![InlineNode::Code("code".into())]);
+        assert_eq!(
+            parse_inline("`code`"),
+            vec![InlineNode::Code("code".into())]
+        );
         assert_eq!(
             parse_inline("~~tachado~~"),
             vec![InlineNode::Strikethrough(text("tachado"))]
@@ -622,10 +619,7 @@ mod tests {
                 assert_eq!(items[0].task, Some(true));
                 assert_eq!(items[1].task, Some(false));
                 // La subtarea y la viñeta anidada viven dentro del segundo item.
-                assert!(matches!(
-                    items[1].blocks.last(),
-                    Some(Block::List { .. })
-                ));
+                assert!(matches!(items[1].blocks.last(), Some(Block::List { .. })));
             }
             other => panic!("Se esperaba lista, llegó {other:?}"),
         }
@@ -866,11 +860,7 @@ mod tests {
                 assert_eq!(headers.len(), 3);
                 assert_eq!(
                     alignments,
-                    &vec![
-                        ColumnAlign::Left,
-                        ColumnAlign::Center,
-                        ColumnAlign::Right
-                    ]
+                    &vec![ColumnAlign::Left, ColumnAlign::Center, ColumnAlign::Right]
                 );
                 assert_eq!(rows.len(), 1);
                 assert_eq!(rows[0][0], vec![InlineNode::Code("--foo".into())]);
@@ -889,10 +879,7 @@ mod tests {
 
     #[test]
     fn test_backslash_escapes_ascii_punctuation() {
-        assert_eq!(
-            parse_inline("\\*no cursiva\\*"),
-            text("*no cursiva*")
-        );
+        assert_eq!(parse_inline("\\*no cursiva\\*"), text("*no cursiva*"));
         assert_eq!(parse_inline("\\|"), text("|"));
         assert_eq!(parse_inline("\\`no código\\`"), text("`no código`"));
         assert_eq!(parse_inline("\\\\"), text("\\"));
@@ -1298,9 +1285,9 @@ mod tests {
                 .iter()
                 .map(|n| match n {
                     InlineNode::Link { children, .. } => 1 + in_inline(children),
-                    InlineNode::Bold(c)
-                    | InlineNode::Italic(c)
-                    | InlineNode::Strikethrough(c) => in_inline(c),
+                    InlineNode::Bold(c) | InlineNode::Italic(c) | InlineNode::Strikethrough(c) => {
+                        in_inline(c)
+                    }
                     _ => 0,
                 })
                 .sum()
@@ -1326,9 +1313,9 @@ mod tests {
                         out.push(target.clone());
                         in_inline(children, out);
                     }
-                    InlineNode::Bold(c)
-                    | InlineNode::Italic(c)
-                    | InlineNode::Strikethrough(c) => in_inline(c, out),
+                    InlineNode::Bold(c) | InlineNode::Italic(c) | InlineNode::Strikethrough(c) => {
+                        in_inline(c, out)
+                    }
                     _ => {}
                 }
             }
@@ -1336,7 +1323,9 @@ mod tests {
         let mut out = Vec::new();
         for b in blocks {
             match b {
-                Block::Heading { inline, .. } | Block::Paragraph { inline } => in_inline(inline, &mut out),
+                Block::Heading { inline, .. } | Block::Paragraph { inline } => {
+                    in_inline(inline, &mut out)
+                }
                 Block::Quote { blocks } => out.extend(collect_link_targets(blocks)),
                 Block::List { items, .. } => {
                     for item in items {
@@ -1356,9 +1345,9 @@ mod tests {
                     InlineNode::FootnoteRef { id, number } => {
                         out.push((id.clone(), *number));
                     }
-                    InlineNode::Bold(c)
-                    | InlineNode::Italic(c)
-                    | InlineNode::Strikethrough(c) => in_inline(c, out),
+                    InlineNode::Bold(c) | InlineNode::Italic(c) | InlineNode::Strikethrough(c) => {
+                        in_inline(c, out)
+                    }
                     InlineNode::Link { children, .. } => in_inline(children, out),
                     _ => {}
                 }
@@ -1367,7 +1356,9 @@ mod tests {
         let mut out = Vec::new();
         for b in blocks {
             match b {
-                Block::Heading { inline, .. } | Block::Paragraph { inline } => in_inline(inline, &mut out),
+                Block::Heading { inline, .. } | Block::Paragraph { inline } => {
+                    in_inline(inline, &mut out)
+                }
                 Block::Quote { blocks } => out.extend(collect_footnote_numbers(blocks)),
                 Block::List { items, .. } => {
                     for item in items {

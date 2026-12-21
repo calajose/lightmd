@@ -1,8 +1,6 @@
 use lightmd::diagnostics;
 use lightmd::registration::APP_ID;
-use lightmd::viewer::{
-    load_app_icon, MarkdownViewerApp, APP_NAME, DEFAULT_HEIGHT, DEFAULT_WIDTH,
-};
+use lightmd::viewer::{load_app_icon, MarkdownViewerApp, APP_NAME, DEFAULT_HEIGHT, DEFAULT_WIDTH};
 use lightmd::VERSION;
 use std::env;
 use std::path::PathBuf;
@@ -18,6 +16,8 @@ pub struct CliOptions {
     pub show_diagnose: bool,
     pub show_help: bool,
     pub debug: bool,
+    /// US3 / FR-008: recarga automática al cambiar el fichero (sin persistir).
+    pub watch: bool,
 }
 
 pub fn parse_cli_args(args: &[String]) -> Result<CliOptions, String> {
@@ -27,6 +27,7 @@ pub fn parse_cli_args(args: &[String]) -> Result<CliOptions, String> {
             "--version" | "-V" => opts.show_version = true,
             "--diagnose" => opts.show_diagnose = true,
             "--debug" => opts.debug = true,
+            "--watch" => opts.watch = true,
             "--help" | "-h" => opts.show_help = true,
             // Compatibilidad heredada con flags de v0.4/v0.5
             "--safe-render" | "--grid-tables" => {}
@@ -138,6 +139,7 @@ OPCIONES:
     -V, --version      Mostrar la versión y salir
         --diagnose     Mostrar información de diagnóstico del sistema y salir
         --debug        Registrar métricas de render en el log de diagnóstico
+        --watch        Activar la recarga automática al cambiar el fichero
     -h, --help         Mostrar esta ayuda y salir"
     );
 }
@@ -197,11 +199,20 @@ fn main() -> ExitCode {
 
     let initial_file = opts.file;
     let debug = opts.debug;
+    let watch = opts.watch;
 
     match eframe::run_native(
         APP_NAME,
         native_options,
-        Box::new(move |cc| Ok(Box::new(MarkdownViewerApp::new(cc, initial_file, None, debug)))),
+        Box::new(move |cc| {
+            Ok(Box::new(MarkdownViewerApp::new(
+                cc,
+                initial_file,
+                None,
+                debug,
+                watch,
+            )))
+        }),
     ) {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) => {
@@ -224,25 +235,36 @@ mod tests {
 
     #[test]
     fn test_cli_diagnose_and_file() {
-        let opts =
-            parse_cli_args(&["--debug".to_string(), "README.md".to_string()]).unwrap();
+        let opts = parse_cli_args(&["--debug".to_string(), "README.md".to_string()]).unwrap();
         assert!(opts.debug);
         assert_eq!(opts.file, Some(PathBuf::from("README.md")));
         assert!(opts.extra_files.is_empty());
     }
 
     #[test]
+    fn test_cli_watch_flag() {
+        // US3-AC5 / contracts/cli.md: `--watch` sin fichero se acepta sin error
+        // y se aplica al primer fichero que se abra.
+        let opts = parse_cli_args(&["--watch".to_string()]).unwrap();
+        assert!(opts.watch);
+        assert_eq!(opts.file, None);
+
+        let opts = parse_cli_args(&["--watch".to_string(), "ruta.md".to_string()]).unwrap();
+        assert!(opts.watch);
+        assert_eq!(opts.file, Some(PathBuf::from("ruta.md")));
+    }
+
+    #[test]
     fn test_cli_extra_positional_files_are_collected() {
         // A-18 / FR-018: la primera ruta abre; el resto se conserva para el
         // aviso en `stderr` en lugar de descartarse en silencio.
-        let opts = parse_cli_args(&[
-            "a.md".to_string(),
-            "b.md".to_string(),
-            "c.md".to_string(),
-        ])
-        .unwrap();
+        let opts =
+            parse_cli_args(&["a.md".to_string(), "b.md".to_string(), "c.md".to_string()]).unwrap();
         assert_eq!(opts.file, Some(PathBuf::from("a.md")));
-        assert_eq!(opts.extra_files, vec!["b.md".to_string(), "c.md".to_string()]);
+        assert_eq!(
+            opts.extra_files,
+            vec!["b.md".to_string(), "c.md".to_string()]
+        );
     }
 
     #[test]

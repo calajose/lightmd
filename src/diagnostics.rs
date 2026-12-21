@@ -56,6 +56,30 @@ pub fn append_entry(message: &str) -> bool {
     writeln!(file, "[ts={epoch_secs}] {message}").is_ok()
 }
 
+/// US6 / A-65 (spec 011): texto de disponibilidad del arrastre de ficheros
+/// según el backend activo. `winit 0.30` no entrega eventos de arrastre en el
+/// backend Wayland (rust-windowing/winit#1881); `LIGHTMD_BACKEND=x11` fuerza
+/// X11/XWayland (donde sí funciona).
+pub fn drag_status_text(wayland_session: bool, force_x11: bool, has_display: bool) -> &'static str {
+    if wayland_session && !force_x11 {
+        "NO disponible (backend Wayland: winit 0.30 no entrega arrastre; usa LIGHTMD_BACKEND=x11)"
+    } else if force_x11 && !has_display {
+        "NO disponible (LIGHTMD_BACKEND=x11 sin DISPLAY)"
+    } else {
+        "disponible (X11/XWayland)"
+    }
+}
+
+/// Disponibilidad del arrastre en el entorno actual (US6, mitigación de A-65).
+pub fn drag_and_drop_status() -> String {
+    let wayland_session = !env::var("WAYLAND_DISPLAY").unwrap_or_default().is_empty();
+    let force_x11 = env::var("LIGHTMD_BACKEND")
+        .map(|v| v.trim().eq_ignore_ascii_case("x11"))
+        .unwrap_or(false);
+    let has_display = !env::var("DISPLAY").unwrap_or_default().is_empty();
+    drag_status_text(wayland_session, force_x11, has_display).to_string()
+}
+
 pub fn system_report(app_version: &str) -> String {
     let session = env::var("XDG_SESSION_TYPE").unwrap_or_else(|_| "?".to_string());
     let desktop = env::var("XDG_CURRENT_DESKTOP").unwrap_or_else(|_| "?".to_string());
@@ -73,10 +97,15 @@ pub fn system_report(app_version: &str) -> String {
     lines.push(format!("DISPLAY {display}"));
     lines.push(format!("WAYLAND_DISPLAY {wayland}"));
     if cfg!(target_os = "linux") {
+        // US6 / A-65 (spec 011): disponibilidad del arrastre de ficheros según
+        // el backend activo (ver `drag_status_text`).
+        lines.push(format!("Arrastre de ficheros {}", drag_and_drop_status()));
+    }
+    if cfg!(target_os = "linux") {
         // Feature `010` / FR-005 (V16): presencia del `.desktop` y del icono
         // instalados, para diagnosticar la asociación del compositor (A-52).
-        let desktop_entry = crate::registration::applications_dir()
-            .join(crate::registration::DESKTOP_FILE_NAME);
+        let desktop_entry =
+            crate::registration::applications_dir().join(crate::registration::DESKTOP_FILE_NAME);
         let icon = crate::registration::icon_path();
         lines.push(format!(
             ".desktop {} ({})",
@@ -90,7 +119,11 @@ pub fn system_report(app_version: &str) -> String {
         lines.push(format!(
             "Icono {} ({})",
             icon.display(),
-            if icon.exists() { "instalado" } else { "AUSENTE" }
+            if icon.exists() {
+                "instalado"
+            } else {
+                "AUSENTE"
+            }
         ));
     }
     lines.push(format!("Log {}", log_file().display()));
@@ -100,6 +133,16 @@ pub fn system_report(app_version: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_drag_status_text_por_backend() {
+        // US6 / A-65: la disponibilidad del arrastre se deriva del backend.
+        assert!(drag_status_text(true, false, true).starts_with("NO disponible"));
+        assert!(drag_status_text(true, false, false).starts_with("NO disponible"));
+        assert!(drag_status_text(true, true, true).starts_with("disponible"));
+        assert!(drag_status_text(false, false, true).starts_with("disponible"));
+        assert!(drag_status_text(true, true, false).starts_with("NO disponible"));
+    }
 
     #[test]
     fn test_system_report_contains_expected_fields() {

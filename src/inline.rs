@@ -105,9 +105,7 @@ fn parse_seq(
 
         // 3. Imagen `![...]` / enlace `[...]`.
         if rest.starts_with("![") {
-            if let Some((node, consumed)) =
-                parse_link_or_image(rest, true, refs, true, depth)
-            {
+            if let Some((node, consumed)) = parse_link_or_image(rest, true, refs, true, depth) {
                 flush(&mut buf, &mut out);
                 out.push(node);
                 i += consumed;
@@ -168,9 +166,13 @@ fn parse_seq(
             };
 
             if usable > 0 && can_open {
-                if let Some((children, next)) =
-                    parse_seq(&text[i + run_len..], refs, allow_links, depth + 1, Some((ch, usable)))
-                {
+                if let Some((children, next)) = parse_seq(
+                    &text[i + run_len..],
+                    refs,
+                    allow_links,
+                    depth + 1,
+                    Some((ch, usable)),
+                ) {
                     flush(&mut buf, &mut out);
                     out.push(make_emphasis(ch, usable, children));
                     i += run_len + next;
@@ -237,10 +239,17 @@ fn flanking(text: &str, at: usize, run_len: usize, ch: char) -> (bool, bool) {
     let before = text[..at].chars().next_back();
     let after = text[at + run_len * ch.len_utf8()..].chars().next();
 
-    let before_ws = before.map_or(true, char::is_whitespace);
-    let after_ws = after.map_or(true, char::is_whitespace);
-    let before_punct = before.map_or(false, |c| c.is_ascii_punctuation());
-    let after_punct = after.map_or(false, |c| c.is_ascii_punctuation());
+    // `map_or(true, …)` no se reescribe como `is_none_or` por el MSRV 1.80.
+    let before_ws = match before {
+        Some(c) => c.is_whitespace(),
+        None => true,
+    };
+    let after_ws = match after {
+        Some(c) => c.is_whitespace(),
+        None => true,
+    };
+    let before_punct = before.is_some_and(|c| c.is_ascii_punctuation());
+    let after_punct = after.is_some_and(|c| c.is_ascii_punctuation());
 
     let left_flanking = !after_ws && (!after_punct || before_ws || before_punct);
     let right_flanking = !before_ws && (!before_punct || after_ws || after_punct);
@@ -307,10 +316,7 @@ fn parse_link_or_image(
                 let id = normalize_reference_id(id_raw);
                 if let Some(refs) = refs {
                     if refs.footnote_ids.contains(&id) {
-                        return Some((
-                            InlineNode::FootnoteRef { id, number: 0 },
-                            label_end + 1,
-                        ));
+                        return Some((InlineNode::FootnoteRef { id, number: 0 }, label_end + 1));
                     }
                 }
             }
@@ -369,9 +375,11 @@ fn build_link_node(
     depth: usize,
 ) -> InlineNode {
     if is_image {
-        let alt = inline_visible_text(&parse_seq(label, refs, false, depth + 1, None)
-            .map(|(n, _)| n)
-            .unwrap_or_default());
+        let alt = inline_visible_text(
+            &parse_seq(label, refs, false, depth + 1, None)
+                .map(|(n, _)| n)
+                .unwrap_or_default(),
+        );
         InlineNode::Image { alt, target, title }
     } else {
         let children = parse_seq(label, refs, false, depth + 1, None)
@@ -647,7 +655,29 @@ fn is_email(text: &str) -> bool {
         return false;
     }
     local.chars().all(|c| {
-        c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '%' | '+' | '-' | '!' | '#' | '$' | '&' | '\'' | '*' | '/' | '=' | '?' | '^' | '`' | '{' | '|' | '}' | '~')
+        c.is_ascii_alphanumeric()
+            || matches!(
+                c,
+                '.' | '_'
+                    | '%'
+                    | '+'
+                    | '-'
+                    | '!'
+                    | '#'
+                    | '$'
+                    | '&'
+                    | '\''
+                    | '*'
+                    | '/'
+                    | '='
+                    | '?'
+                    | '^'
+                    | '`'
+                    | '{'
+                    | '|'
+                    | '}'
+                    | '~'
+            )
     }) && domain
         .chars()
         .all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-')
@@ -679,7 +709,12 @@ fn parse_inline_html(rest: &str) -> Option<(String, usize)> {
         idx = 2;
     }
     let name_start = idx;
-    while idx < rest.len() && rest[idx..].chars().next().is_some_and(|c| c.is_ascii_alphanumeric() || c == '-') {
+    while idx < rest.len()
+        && rest[idx..]
+            .chars()
+            .next()
+            .is_some_and(|c| c.is_ascii_alphanumeric() || c == '-')
+    {
         idx += rest[idx..].chars().next().unwrap().len_utf8();
     }
     if idx == name_start {
@@ -813,25 +848,29 @@ mod tests {
             parse_inline("``a ` b``"),
             vec![InlineNode::Code("a ` b".into())]
         );
-        assert_eq!(
-            parse_inline("` `` `"),
-            vec![InlineNode::Code("``".into())]
-        );
+        assert_eq!(parse_inline("` `` `"), vec![InlineNode::Code("``".into())]);
     }
 
     #[test]
     fn test_strikethrough_requires_same_length() {
         assert_eq!(
             parse_inline("~~a~~"),
-            vec![InlineNode::Strikethrough(vec![InlineNode::Text("a".into())])]
+            vec![InlineNode::Strikethrough(vec![InlineNode::Text(
+                "a".into()
+            )])]
         );
-        assert_eq!(parse_inline("~~~a~~~"), vec![InlineNode::Text("~~~a~~~".into())]);
+        assert_eq!(
+            parse_inline("~~~a~~~"),
+            vec![InlineNode::Text("~~~a~~~".into())]
+        );
     }
 
     #[test]
     fn test_autolink_inside_link_label_is_not_created() {
         let nodes = parse_inline("[https://a.example](url)");
-        assert!(nodes.iter().all(|n| !matches!(n, InlineNode::Autolink { .. })));
+        assert!(nodes
+            .iter()
+            .all(|n| !matches!(n, InlineNode::Autolink { .. })));
     }
 
     #[test]

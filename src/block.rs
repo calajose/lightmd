@@ -71,14 +71,16 @@ fn parse_inline_ctx(
 // Recolección de definiciones
 // ---------------------------------------------------------------------------
 
-fn collect_definitions(
-    markdown: &str,
-) -> (
+/// Resultado de recopilar las definiciones de referencias de enlace:
+/// `(definiciones, orden de aparición, etiquetas, avisos)`.
+type Definitions = (
     HashMap<String, LinkRef>,
     Vec<(String, Vec<String>)>,
     HashSet<String>,
     Vec<ParseWarning>,
-) {
+);
+
+fn collect_definitions(markdown: &str) -> Definitions {
     let lines: Vec<&str> = markdown.lines().collect();
     let mut link_refs: HashMap<String, LinkRef> = HashMap::new();
     let mut footnote_raw: Vec<(String, Vec<String>)> = Vec::new();
@@ -192,14 +194,9 @@ fn parse_definition_dest(rest: &str) -> Option<(String, Option<String>)> {
     }
     let (target, mut tail) = if let Some(inner) = rest.strip_prefix('<') {
         let close = inner.find('>')?;
-        (
-            unescape_ascii_punct(&inner[..close]),
-            &inner[close + 1..],
-        )
+        (unescape_ascii_punct(&inner[..close]), &inner[close + 1..])
     } else {
-        let end = rest
-            .find(|c: char| c.is_whitespace())
-            .unwrap_or(rest.len());
+        let end = rest.find(|c: char| c.is_whitespace()).unwrap_or(rest.len());
         if end == 0 {
             return None;
         }
@@ -225,10 +222,7 @@ fn parse_definition_dest(rest: &str) -> Option<(String, Option<String>)> {
 }
 
 /// `[^id]: contenido` más sus líneas de continuación.
-fn parse_footnote_definition(
-    lines: &[&str],
-    i: usize,
-) -> Option<(String, Vec<String>, usize)> {
+fn parse_footnote_definition(lines: &[&str], i: usize) -> Option<(String, Vec<String>, usize)> {
     let stripped = strip_container_prefixes(lines[i]);
     let inner = stripped.strip_prefix("[^")?;
     let close = inner.find("]:")?;
@@ -690,7 +684,10 @@ fn parse_list_marker(line: &str) -> Option<ListMarker> {
     for bullet in ['-', '+', '*'] {
         if let Some(after) = rest.strip_prefix(bullet) {
             if after.starts_with(' ') || after.starts_with('\t') {
-                let spaces = after.chars().take_while(|c| *c == ' ' || *c == '\t').count();
+                let spaces = after
+                    .chars()
+                    .take_while(|c| *c == ' ' || *c == '\t')
+                    .count();
                 return Some(ListMarker {
                     indent: cols,
                     ordered: false,
@@ -707,7 +704,10 @@ fn parse_list_marker(line: &str) -> Option<ListMarker> {
         let after = &rest[digit_len..];
         if let Some(after) = after.strip_prefix('.').or_else(|| after.strip_prefix(')')) {
             if after.starts_with(' ') || after.starts_with('\t') {
-                let spaces = after.chars().take_while(|c| *c == ' ' || *c == '\t').count();
+                let spaces = after
+                    .chars()
+                    .take_while(|c| *c == ' ' || *c == '\t')
+                    .count();
                 let start = rest[..digit_len].parse().unwrap_or(1);
                 return Some(ListMarker {
                     indent: cols,
@@ -834,10 +834,7 @@ fn detect_task(content: &[String], ordered: bool) -> (Option<bool>, Vec<String>)
             if rest.is_empty() || rest.starts_with(char::is_whitespace) {
                 let mut new_content = content.to_vec();
                 new_content[first_idx] = rest.trim_start().to_string();
-                return (
-                    Some(mark.eq_ignore_ascii_case(&'x')),
-                    new_content,
-                );
+                return (Some(mark.eq_ignore_ascii_case(&'x')), new_content);
             }
         }
     }
@@ -849,12 +846,67 @@ fn detect_task(content: &[String], ordered: bool) -> (Option<bool>, Vec<String>)
 // ---------------------------------------------------------------------------
 
 const BLOCK_TAGS: &[&str] = &[
-    "address", "article", "aside", "base", "blockquote", "body", "caption", "center", "col",
-    "colgroup", "dd", "details", "dialog", "dir", "div", "dl", "dt", "fieldset", "figcaption",
-    "figure", "footer", "form", "h1", "h2", "h3", "h4", "h5", "h6", "head", "header", "hr",
-    "html", "iframe", "legend", "li", "link", "main", "menu", "menuitem", "nav", "noframes",
-    "ol", "optgroup", "option", "p", "param", "section", "summary", "table", "tbody", "td",
-    "tfoot", "th", "thead", "title", "tr", "track", "ul", "script", "style", "pre",
+    "address",
+    "article",
+    "aside",
+    "base",
+    "blockquote",
+    "body",
+    "caption",
+    "center",
+    "col",
+    "colgroup",
+    "dd",
+    "details",
+    "dialog",
+    "dir",
+    "div",
+    "dl",
+    "dt",
+    "fieldset",
+    "figcaption",
+    "figure",
+    "footer",
+    "form",
+    "h1",
+    "h2",
+    "h3",
+    "h4",
+    "h5",
+    "h6",
+    "head",
+    "header",
+    "hr",
+    "html",
+    "iframe",
+    "legend",
+    "li",
+    "link",
+    "main",
+    "menu",
+    "menuitem",
+    "nav",
+    "noframes",
+    "ol",
+    "optgroup",
+    "option",
+    "p",
+    "param",
+    "section",
+    "summary",
+    "table",
+    "tbody",
+    "td",
+    "tfoot",
+    "th",
+    "thead",
+    "title",
+    "tr",
+    "track",
+    "ul",
+    "script",
+    "style",
+    "pre",
 ];
 
 fn is_html_block_start(line: &str) -> bool {
@@ -1058,7 +1110,10 @@ mod tests {
 
     #[test]
     fn test_split_table_row_escape_and_code() {
-        assert_eq!(split_table_row("| a \\| b | `x|y` |"), vec!["a \\| b", "`x|y`"]);
+        assert_eq!(
+            split_table_row("| a \\| b | `x|y` |"),
+            vec!["a \\| b", "`x|y`"]
+        );
         assert_eq!(split_table_row("| a | b | |"), vec!["a", "b", ""]);
     }
 
@@ -1072,7 +1127,11 @@ mod tests {
 
     #[test]
     fn test_indented_code_strips_four_columns() {
-        let lines = vec!["    code".to_string(), "    more".to_string(), String::new()];
+        let lines = vec![
+            "    code".to_string(),
+            "    more".to_string(),
+            String::new(),
+        ];
         let (code, next) = consume_indented_code(&lines, 0);
         assert_eq!(code, vec!["code", "more"]);
         assert_eq!(next, 3);

@@ -15,7 +15,10 @@ struct Lcg(u64);
 impl Lcg {
     fn next(&mut self) -> u64 {
         // Constantes de Numerical Recipes.
-        self.0 = self.0.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+        self.0 = self
+            .0
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
         self.0
     }
 
@@ -25,11 +28,61 @@ impl Lcg {
 }
 
 const TOKENS: &[&str] = &[
-    "#", "##", "######", "- ", "* ", "+ ", "1. ", "1) ", "> ", ">>", "- [ ] ", "- [x] ",
-    "```", "~~~", "|", "|---|", "|:---:|", "**", "*", "_", "~~", "`", "``", "[", "]", "(",
-    ")", "![", "](", "<", ">", "&amp;", "&#233;", "&#xZZ;", "\\", "\\*", "[^1]", "[^a]: ",
-    "[a]: ", "    ", "\t", "texto", "ñ", "😀", "\n", "\n\n", "---", "===", "http://x.y",
-    "www.ejemplo.org", "mailto:a@b.c", "```rust", "\r\n", "\u{0}", "\u{00a0}",
+    "#",
+    "##",
+    "######",
+    "- ",
+    "* ",
+    "+ ",
+    "1. ",
+    "1) ",
+    "> ",
+    ">>",
+    "- [ ] ",
+    "- [x] ",
+    "```",
+    "~~~",
+    "|",
+    "|---|",
+    "|:---:|",
+    "**",
+    "*",
+    "_",
+    "~~",
+    "`",
+    "``",
+    "[",
+    "]",
+    "(",
+    ")",
+    "![",
+    "](",
+    "<",
+    ">",
+    "&amp;",
+    "&#233;",
+    "&#xZZ;",
+    "\\",
+    "\\*",
+    "[^1]",
+    "[^a]: ",
+    "[a]: ",
+    "    ",
+    "\t",
+    "texto",
+    "ñ",
+    "😀",
+    "\n",
+    "\n\n",
+    "---",
+    "===",
+    "http://x.y",
+    "www.ejemplo.org",
+    "mailto:a@b.c",
+    "```rust",
+    "\r\n",
+    "\u{0}",
+    "\u{00a0}",
 ];
 
 /// Genera una entrada malformada a partir de la semilla.
@@ -57,7 +110,10 @@ fn ten_thousand_malformed_inputs_do_not_panic() {
             .map(lightmd::parser::Block::searchable_text)
             .collect::<Vec<_>>()
             .join("\n");
-        assert!(index.len() <= input.len() * 8 + 1024, "índice desmedido en semilla {seed}");
+        assert!(
+            index.len() <= input.len() * 8 + 1024,
+            "índice desmedido en semilla {seed}"
+        );
     }
 }
 
@@ -68,7 +124,10 @@ fn deep_quote_nesting_is_bounded() {
     let input = format!("{line}texto");
     let blocks = parse_markdown(&input);
     assert!(!blocks.is_empty());
-    let _ = blocks.iter().map(lightmd::parser::Block::searchable_text).count();
+    let _ = blocks
+        .iter()
+        .map(lightmd::parser::Block::searchable_text)
+        .count();
 }
 
 #[test]
@@ -123,7 +182,10 @@ fn truncated_documents_do_not_panic() {
     ];
     for case in cases {
         let blocks = parse_markdown(case);
-        let _ = blocks.iter().map(lightmd::parser::Block::searchable_text).count();
+        let _ = blocks
+            .iter()
+            .map(lightmd::parser::Block::searchable_text)
+            .count();
     }
 }
 
@@ -154,7 +216,19 @@ fn highlight_is_total_for_any_input() {
         let lines: Vec<String> = (0..1 + rng.below(20))
             .map(|_| malformed_input(seed))
             .collect();
-        for lang in ["rust", "python", "json", "bash", "toml", "yaml", "sql", "html", "css", "desconocido", ""] {
+        for lang in [
+            "rust",
+            "python",
+            "json",
+            "bash",
+            "toml",
+            "yaml",
+            "sql",
+            "html",
+            "css",
+            "desconocido",
+            "",
+        ] {
             let _ = highlight(lang, &lines);
         }
     }
@@ -227,6 +301,12 @@ fn perf_1mb() {
         index_ms,
         index.len()
     );
-    assert!(parse_ms < 200, "parse de 1 MB en {parse_ms} ms (objetivo < 200 ms)");
-    assert!(index_ms < 200, "índice de 1 MB en {index_ms} ms (objetivo < 200 ms)");
+    assert!(
+        parse_ms < 200,
+        "parse de 1 MB en {parse_ms} ms (objetivo < 200 ms)"
+    );
+    assert!(
+        index_ms < 200,
+        "índice de 1 MB en {index_ms} ms (objetivo < 200 ms)"
+    );
 }

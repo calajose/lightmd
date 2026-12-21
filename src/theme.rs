@@ -182,10 +182,7 @@ pub fn build_font_definitions() -> egui::FontDefinitions {
 
     // La fuente de emoji propia va al final: no altera los caracteres que ya
     // dibujaban las fuentes de egui y solo entra para los que faltaban (A-47).
-    for family in [
-        egui::FontFamily::Proportional,
-        egui::FontFamily::Monospace,
-    ] {
+    for family in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {
         let list = fonts.families.entry(family).or_default();
         if !list.iter().any(|name| name == "Hack") {
             list.push("Hack".to_owned());
@@ -317,9 +314,11 @@ mod tests {
             });
         });
         let families = ctx.fonts(|f| f.families());
-        assert!(families.contains(&egui::FontFamily::Name(
-            std::sync::Arc::from(BOLD_FONT_FAMILY)
-        )));
+        assert!(
+            families.contains(&egui::FontFamily::Name(std::sync::Arc::from(
+                BOLD_FONT_FAMILY
+            )))
+        );
 
         // Y la familia es utilizable: tiene glifos para texto en negrita.
         let font_id = egui::FontId::new(16.0, egui::FontFamily::Name(BOLD_FONT_FAMILY.into()));
@@ -344,7 +343,10 @@ mod tests {
         // acento combinante (solo en Hack), sin caer en `?` ni en `◻`.
         let ctx = ctx_with_fonts();
         let bold = egui::FontId::new(16.0, egui::FontFamily::Name(BOLD_FONT_FAMILY.into()));
-        assert!(ctx.fonts(|f| f.has_glyphs(&bold, "⚠")), "⚠ debe tener glifo en negrita");
+        assert!(
+            ctx.fonts(|f| f.has_glyphs(&bold, "⚠")),
+            "⚠ debe tener glifo en negrita"
+        );
         assert!(
             ctx.fonts(|f| f.has_glyphs(&bold, "\u{0301}")),
             "U+0301 debe tener glifo en negrita"

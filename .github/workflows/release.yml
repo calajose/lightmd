@@ -36,8 +36,7 @@ jobs:
       - name: Caché de cargo
         uses: Swatinem/rust-cache@v2
 
-      - name: Tests (solo Linux)
-        if: matrix.os == 'ubuntu-latest'
+      - name: Tests (Linux y Windows, US4-AC3)
         run: cargo test --locked
 
       - name: Compilar en modo release

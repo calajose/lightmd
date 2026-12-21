@@ -234,7 +234,12 @@ pub fn corpus_cases() -> Vec<(usize, String, String, String)> {
                     .remove(&id)
                     .map(|(_, text)| text)
                     .unwrap_or_default();
-                cases.push((id, prio, body.trim_end_matches('\n').to_string(), expected_text));
+                cases.push((
+                    id,
+                    prio,
+                    body.trim_end_matches('\n').to_string(),
+                    expected_text,
+                ));
             }
             let mut parts = rest.trim_end_matches(" -->").split_whitespace();
             let id = parts.next().unwrap().parse().unwrap();
@@ -251,7 +256,12 @@ pub fn corpus_cases() -> Vec<(usize, String, String, String)> {
             .remove(&id)
             .map(|(_, text)| text)
             .unwrap_or_default();
-        cases.push((id, prio, body.trim_end_matches('\n').to_string(), expected_text));
+        cases.push((
+            id,
+            prio,
+            body.trim_end_matches('\n').to_string(),
+            expected_text,
+        ));
     }
     cases
 }

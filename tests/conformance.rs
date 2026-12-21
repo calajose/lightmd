@@ -19,11 +19,7 @@ fn named_fixtures_match_their_expected_files() {
     }
 
     assert!(total >= 7, "se esperaban al menos 7 fixtures, hay {total}");
-    assert!(
-        failures.is_empty(),
-        "{}",
-        failures.join("\n\n")
-    );
+    assert!(failures.is_empty(), "{}", failures.join("\n\n"));
 }
 
 #[test]
@@ -60,7 +56,8 @@ fn corpus_reaches_95_percent_and_all_p1() {
     }
 
     assert_eq!(
-        p1_passed, p1_total,
+        p1_passed,
+        p1_total,
         "todos los casos P1 deben pasar:\n{}",
         failures.join("\n\n")
     );

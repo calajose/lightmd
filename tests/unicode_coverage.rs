@@ -100,7 +100,10 @@ fn us4_regional_indicators_have_glyphs() {
     let proportional = egui::FontId::proportional(16.0);
     assert!(has(&ctx, &proportional, "\u{1F1EA}"));
     assert!(has(&ctx, &proportional, "\u{1F1F8}"));
-    assert!(has(&ctx, &proportional, "\u{1F3F4}"), "glifo simplificado de bandera");
+    assert!(
+        has(&ctx, &proportional, "\u{1F3F4}"),
+        "glifo simplificado de bandera"
+    );
 }
 
 #[test]
@@ -124,8 +127,14 @@ fn us5_fixture_composites_render_as_single_units() {
     }
     assert!(has_composite_sequence(&fixture));
 
-    assert_eq!(display_text("\u{1F1EA}\u{1F1F8}").as_ref(), "\u{1F3F4}\u{200B}");
-    assert_eq!(display_text("\u{1F44D}\u{1F3FD}").as_ref(), "\u{1F44D}\u{200B}");
+    assert_eq!(
+        display_text("\u{1F1EA}\u{1F1F8}").as_ref(),
+        "\u{1F3F4}\u{200B}"
+    );
+    assert_eq!(
+        display_text("\u{1F44D}\u{1F3FD}").as_ref(),
+        "\u{1F44D}\u{200B}"
+    );
     assert_eq!(
         display_text("\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}").as_ref(),
         "\u{1F468}\u{200B}\u{200B}\u{200B}\u{200B}"

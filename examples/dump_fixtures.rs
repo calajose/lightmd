@@ -19,7 +19,9 @@ fn main() {
                 let blocks = parse_markdown(&case);
                 println!(
                     "{id}\t{prio}\t{}",
-                    visible_text(&blocks).replace('\\', "\\\\").replace('\n', "\\n")
+                    visible_text(&blocks)
+                        .replace('\\', "\\\\")
+                        .replace('\n', "\\n")
                 );
             }
             println!("@@@END");
@@ -81,21 +83,25 @@ fn links(blocks: &[Block]) -> Vec<String> {
     fn inline(nodes: &[InlineNode], out: &mut Vec<String>) {
         for node in nodes {
             match node {
-                InlineNode::Link { children, target, .. } => {
+                InlineNode::Link {
+                    children, target, ..
+                } => {
                     out.push(target.clone());
                     inline(children, out);
                 }
                 InlineNode::Autolink { target, .. } => out.push(target.clone()),
-                InlineNode::Bold(c)
-                | InlineNode::Italic(c)
-                | InlineNode::Strikethrough(c) => inline(c, out),
+                InlineNode::Bold(c) | InlineNode::Italic(c) | InlineNode::Strikethrough(c) => {
+                    inline(c, out)
+                }
                 _ => {}
             }
         }
     }
     for block in blocks {
         match block {
-            Block::Heading { inline: n, .. } | Block::Paragraph { inline: n } => inline(n, &mut out),
+            Block::Heading { inline: n, .. } | Block::Paragraph { inline: n } => {
+                inline(n, &mut out)
+            }
             Block::Quote { blocks } => out.extend(links(blocks)),
             Block::List { items, .. } => {
                 for item in items {

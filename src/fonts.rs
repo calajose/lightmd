@@ -121,7 +121,10 @@ pub fn display_text(text: &str) -> Cow<'_, str> {
     MISSING.with(|m| {
         let missing = m.borrow();
         let needs_missing = !missing.is_empty() && text.chars().any(|c| missing.contains(&c));
-        let needs_zero_width = normalize && text.chars().any(|c| is_invisible(c) && !epaint_invisible(c));
+        let needs_zero_width = normalize
+            && text
+                .chars()
+                .any(|c| is_invisible(c) && !epaint_invisible(c));
         let needs_composite = has_composite_sequence(text);
         if !needs_missing && !needs_zero_width && !needs_composite {
             Cow::Borrowed(text)
