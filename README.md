@@ -117,7 +117,7 @@ sin soporte activo.
 ## Requisitos de compilación
 
 Solo se necesita el **toolchain de Rust**, que incluye `cargo` (gestor de compilación) y
-`rustc` (compilador) >= 1.80. **No hace falta Python ni ningún runtime**: el resultado es
+`rustc` (compilador) >= 1.89. **No hace falta Python ni ningún runtime**: el resultado es
 un binario autónomo.
 
 ### Linux
@@ -133,7 +133,7 @@ Debian / Ubuntu (o cualquier distro, vía rustup):
 ```bash
 curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
 # reinicia la sesión o ejecuta: source "$HOME/.cargo/env"
-cargo --version   # debe mostrar >= 1.80
+cargo --version   # debe mostrar >= 1.89
 ```
 
 ### Windows
