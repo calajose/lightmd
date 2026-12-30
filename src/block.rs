@@ -26,7 +26,7 @@ pub struct ParseOutput {
 /// Parsea un documento y devuelve bloques más las definiciones recolectadas.
 pub fn parse_document(markdown: &str) -> ParseOutput {
     let (link_refs, footnote_raw, footnote_ids, warnings) = collect_definitions(markdown);
-    let blocks = parse_content(markdown, &link_refs, &footnote_ids);
+    let blocks = parse_content_inner(markdown, &link_refs, &footnote_ids, true);
     ParseOutput {
         blocks,
         link_refs,
@@ -42,7 +42,7 @@ pub fn parse_fragment(
     link_refs: &HashMap<String, LinkRef>,
     footnote_ids: &HashSet<String>,
 ) -> Vec<Block> {
-    parse_content(markdown, link_refs, footnote_ids)
+    parse_content_inner(markdown, link_refs, footnote_ids, false)
 }
 
 /// Parsea el contenido del documento en bloques.
@@ -51,8 +51,17 @@ pub fn parse_content(
     link_refs: &HashMap<String, LinkRef>,
     footnote_ids: &HashSet<String>,
 ) -> Vec<Block> {
+    parse_content_inner(markdown, link_refs, footnote_ids, true)
+}
+
+fn parse_content_inner(
+    markdown: &str,
+    link_refs: &HashMap<String, LinkRef>,
+    footnote_ids: &HashSet<String>,
+    allow_frontmatter: bool,
+) -> Vec<Block> {
     let lines: Vec<String> = markdown.lines().map(str::to_string).collect();
-    parse_blocks(&lines, link_refs, footnote_ids, 0, false)
+    parse_blocks(&lines, link_refs, footnote_ids, 0, false, allow_frontmatter)
 }
 
 fn parse_inline_ctx(
@@ -87,7 +96,9 @@ fn collect_definitions(markdown: &str) -> Definitions {
     let mut footnote_ids: HashSet<String> = HashSet::new();
     let mut warnings: Vec<ParseWarning> = Vec::new();
 
-    let mut i = 0usize;
+    let mut i = crate::frontmatter::parse_frontmatter(&lines)
+        .map(|(_, _, consumed)| consumed)
+        .unwrap_or(0);
     while i < lines.len() {
         let stripped = strip_container_prefixes(lines[i]);
 
@@ -286,6 +297,7 @@ fn parse_blocks(
     footnote_ids: &HashSet<String>,
     depth: usize,
     soft_break_newline: bool,
+    allow_frontmatter: bool,
 ) -> Vec<Block> {
     if depth > MAX_BLOCK_DEPTH {
         let text = lines.join(" ");
@@ -300,6 +312,14 @@ fn parse_blocks(
     let mut blocks: Vec<Block> = Vec::new();
     let mut i = 0usize;
     let line_refs: Vec<&str> = lines.iter().map(String::as_str).collect();
+
+    // Frontmatter YAML inicial (solo al comienzo del documento principal, FR-011).
+    if depth == 0 && allow_frontmatter && !line_refs.is_empty() {
+        if let Some((entries, raw, consumed)) = crate::frontmatter::parse_frontmatter(&line_refs) {
+            blocks.push(Block::Frontmatter { entries, raw });
+            i = consumed;
+        }
+    }
 
     while i < lines.len() {
         let line = &lines[i];
@@ -324,8 +344,8 @@ fn parse_blocks(
         }
 
         // Cerca de código.
-        if let Some((marker, open_len, language)) = parse_fence_open(line) {
-            let (code_lines, next) = consume_fence(lines, i, marker, open_len);
+        if let Some((marker, open_len, language, open_indent)) = parse_fence_open_indent(line) {
+            let (code_lines, next) = consume_fence(lines, i, marker, open_len, open_indent);
             blocks.push(Block::CodeBlock {
                 language,
                 lines: code_lines,
@@ -371,9 +391,15 @@ fn parse_blocks(
 
         if is_quote_line(line) {
             let (quote_lines, next) = consume_quote(lines, i);
-            blocks.push(Block::Quote {
-                blocks: parse_blocks(&quote_lines, link_refs, footnote_ids, depth + 1, true),
-            });
+            let quote_blocks = parse_blocks(
+                &quote_lines,
+                link_refs,
+                footnote_ids,
+                depth + 1,
+                true,
+                false,
+            );
+            blocks.push(crate::callout::try_parse_callout(quote_blocks));
             i = next;
             continue;
         }
@@ -392,7 +418,7 @@ fn parse_blocks(
             continue;
         }
 
-        if indent_columns(line).1 >= 4 {
+        if indented_code_columns(line).1 >= 4 {
             let (code_lines, next) = consume_indented_code(lines, i);
             blocks.push(Block::CodeBlock {
                 language: String::new(),
@@ -489,26 +515,41 @@ fn join_paragraph_lines(lines: &[String], soft_break_newline: bool) -> String {
 // Cercas e indentación
 // ---------------------------------------------------------------------------
 
-/// Apertura de cerca de código con `` ` `` o `~` (>= 3).
-pub fn parse_fence_open(line: &str) -> Option<(char, usize, String)> {
-    let trimmed = line.trim();
-    let marker = trimmed.chars().next()?;
+/// Apertura de cerca de código con `` ` `` o `~` (>= 3) y sangría inicial 0..=3
+/// columnas (CommonMark §4.5). Devuelve `(marcador, longitud, lenguaje, sangría)`.
+fn parse_fence_open_indent(line: &str) -> Option<(char, usize, String, usize)> {
+    let (off, cols) = indent_columns(line);
+    if cols > 3 {
+        return None;
+    }
+    let rest = &line[off..];
+    let marker = rest.chars().next()?;
     if marker != '`' && marker != '~' {
         return None;
     }
-    let len = trimmed.chars().take_while(|&c| c == marker).count();
+    let len = rest.chars().take_while(|&c| c == marker).count();
     if len < 3 {
         return None;
     }
-    let language = trimmed[len..].trim().to_string();
-    if marker == '`' && language.contains('`') {
+    let info_raw = rest[len..].trim();
+    if marker == '`' && info_raw.contains('`') {
         return None;
     }
-    Some((marker, len, language))
+    let language = info_raw.split_whitespace().next().unwrap_or("").to_string();
+    Some((marker, len, language, cols))
+}
+
+/// Apertura de cerca de código con `` ` `` o `~` (>= 3).
+pub fn parse_fence_open(line: &str) -> Option<(char, usize, String)> {
+    parse_fence_open_indent(line).map(|(marker, len, language, _)| (marker, len, language))
 }
 
 fn is_fence_close(line: &str, marker: char, open_len: usize) -> bool {
-    let trimmed = line.trim();
+    let (off, cols) = indent_columns(line);
+    if cols > 3 {
+        return false;
+    }
+    let trimmed = line[off..].trim();
     let count = trimmed.chars().take_while(|&c| c == marker).count();
     count >= open_len && count == trimmed.chars().count()
 }
@@ -518,6 +559,7 @@ fn consume_fence(
     start: usize,
     marker: char,
     open_len: usize,
+    open_indent: usize,
 ) -> (Vec<String>, usize) {
     let mut code = Vec::new();
     let mut j = start + 1;
@@ -526,10 +568,80 @@ fn consume_fence(
             j += 1;
             break;
         }
-        code.push(lines[j].clone());
+        code.push(strip_leading_spaces(&lines[j], open_indent));
         j += 1;
     }
     (code, j)
+}
+
+/// Retira hasta `max_spaces` espacios ASCII iniciales sin alterar `\t` ni
+/// caracteres Unicode multibyte (CommonMark §4.5).
+fn strip_leading_spaces(line: &str, max_spaces: usize) -> String {
+    if max_spaces == 0 {
+        return line.to_string();
+    }
+    for (stripped, (byte, ch)) in line.char_indices().enumerate() {
+        if stripped >= max_spaces || ch != ' ' {
+            return line[byte..].to_string();
+        }
+    }
+    String::new()
+}
+
+/// Columnas iniciales para código indentado (FR-021 de la spec `008`): cada
+/// espacio suma 1 columna y cada tabulador `\t` avanza hasta la siguiente
+/// parada de 4 columnas, sin modificar `indent_columns` (A-11) de listas y tareas.
+fn indented_code_columns(line: &str) -> (usize, usize) {
+    let mut byte_off = 0usize;
+    let mut columns = 0usize;
+    for ch in line.chars() {
+        match ch {
+            ' ' => {
+                byte_off += 1;
+                columns += 1;
+            }
+            '\t' => {
+                byte_off += ch.len_utf8();
+                columns += 4 - (columns % 4);
+            }
+            _ => break,
+        }
+    }
+    (byte_off, columns)
+}
+
+/// Retira 4 columnas iniciales de código indentado (4 espacios o un `\t`,
+/// preservando los tabuladores o espacios adicionales posteriores de forma literal).
+fn strip_indented_code_prefix(line: &str) -> String {
+    let mut cols = 0usize;
+    let mut byte = 0usize;
+    let mut partial_tab_spaces = 0usize;
+    for ch in line.chars() {
+        if cols >= 4 {
+            break;
+        }
+        match ch {
+            ' ' => {
+                cols += 1;
+                byte += 1;
+            }
+            '\t' => {
+                let advance = 4 - (cols % 4);
+                if cols + advance > 4 {
+                    partial_tab_spaces = cols + advance - 4;
+                }
+                cols += advance;
+                byte += ch.len_utf8();
+            }
+            _ => break,
+        }
+    }
+    let mut out = String::with_capacity(partial_tab_spaces + line.len() - byte);
+    for _ in 0..partial_tab_spaces {
+        out.push(' ');
+    }
+    out.push_str(&line[byte..]);
+    out
 }
 
 fn consume_indented_code(lines: &[String], start: usize) -> (Vec<String>, usize) {
@@ -538,12 +650,29 @@ fn consume_indented_code(lines: &[String], start: usize) -> (Vec<String>, usize)
     while j < lines.len() {
         let line = &lines[j];
         if line.trim().is_empty() {
-            code.push(String::new());
-            j += 1;
-            continue;
+            let mut next_non_blank = j + 1;
+            while next_non_blank < lines.len() && lines[next_non_blank].trim().is_empty() {
+                next_non_blank += 1;
+            }
+            if next_non_blank < lines.len() && indented_code_columns(&lines[next_non_blank]).1 >= 4
+            {
+                for _ in j..next_non_blank {
+                    code.push(String::new());
+                }
+                j = next_non_blank;
+                continue;
+            }
+            // Si sigue contenido tras la línea en blanco, retrocedemos hasta la
+            // primera línea en blanco para que `parse_blocks` emita `Block::Blank`.
+            let end = if next_non_blank < lines.len() {
+                j
+            } else {
+                next_non_blank
+            };
+            return (code, end);
         }
-        if indent_columns(line).1 >= 4 {
-            code.push(strip_indent_columns(line, 4));
+        if indented_code_columns(line).1 >= 4 {
+            code.push(strip_indented_code_prefix(line));
             j += 1;
         } else {
             break;
@@ -646,15 +775,37 @@ fn strip_quote_marker(line: &str) -> Option<String> {
 fn consume_quote(lines: &[String], start: usize) -> (Vec<String>, usize) {
     let mut content = Vec::new();
     let mut j = start;
+    let mut pending_blank_start: Option<usize> = None;
+    let mut fence: Option<(char, usize)> = None;
     while j < lines.len() {
         let line = &lines[j];
         if let Some(rest) = strip_quote_marker(line) {
+            if fence.is_none() && rest.trim().is_empty() {
+                if pending_blank_start.is_none() {
+                    pending_blank_start = Some(j);
+                }
+                content.push(rest);
+                j += 1;
+                continue;
+            }
+            if pending_blank_start.is_some()
+                && fence.is_none()
+                && content.iter().any(|l| !l.trim().is_empty())
+                && crate::callout::is_callout_start_line(&rest)
+            {
+                let cut = pending_blank_start.take().unwrap();
+                content.truncate(content.len() - (j - cut));
+                return (content, cut);
+            }
+            pending_blank_start = None;
+            update_quote_fence(&rest, &mut fence);
             content.push(rest);
             j += 1;
             continue;
         }
         // Continuación perezosa: línea no vacía que no inicia otro bloque.
         if !line.trim().is_empty() && !is_block_start(line) {
+            pending_blank_start = None;
             content.push(line.clone());
             j += 1;
             continue;
@@ -662,6 +813,16 @@ fn consume_quote(lines: &[String], start: usize) -> (Vec<String>, usize) {
         break;
     }
     (content, j)
+}
+
+fn update_quote_fence(line: &str, fence: &mut Option<(char, usize)>) {
+    if let Some((marker, open_len)) = *fence {
+        if is_fence_close(line, marker, open_len) {
+            *fence = None;
+        }
+    } else if let Some((marker, open_len, _)) = parse_fence_open(line) {
+        *fence = Some((marker, open_len));
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -784,7 +945,7 @@ fn parse_list(
         }
 
         let (task, content) = detect_task(&content, ordered);
-        let item_blocks = parse_blocks(&content, link_refs, footnote_ids, depth + 1, false);
+        let item_blocks = parse_blocks(&content, link_refs, footnote_ids, depth + 1, false, false);
         items.push(ListItem {
             task,
             blocks: item_blocks,
@@ -1132,5 +1293,75 @@ mod tests {
         let (code, next) = consume_indented_code(&lines, 0);
         assert_eq!(code, vec!["code", "more"]);
         assert_eq!(next, 3);
+    }
+
+    #[test]
+    fn test_indented_fences_info_string_and_tab_indented_code_blocks() {
+        // A-71 / FR-007 / FR-008 / FR-009:
+        // 1) Cerca con 1–3 espacios descuenta sangría interior y toma el primer token como lenguaje.
+        let blocks = crate::parser::parse_markdown(
+            "  ```bash title=\"install.sh\" {1-3}\n  echo hola\n  ```",
+        );
+        assert_eq!(
+            blocks,
+            vec![Block::CodeBlock {
+                language: "bash".to_string(),
+                lines: vec!["echo hola".to_string()],
+            }]
+        );
+
+        // 2) Cerca con 4 espacios se trata como bloque de código indentado literal.
+        let indented_fence =
+            crate::parser::parse_markdown("    ```rust\n    fn main() {}\n    ```");
+        assert_eq!(
+            indented_fence,
+            vec![Block::CodeBlock {
+                language: String::new(),
+                lines: vec![
+                    "```rust".to_string(),
+                    "fn main() {}".to_string(),
+                    "```".to_string(),
+                ],
+            }]
+        );
+
+        // 3) Código indentado con tabulador inicial (`\t`) — restaura FR-021 de la spec 008.
+        let tab_code = crate::parser::parse_markdown("\ttarget:\n\t\tcc main.c");
+        assert_eq!(
+            tab_code,
+            vec![Block::CodeBlock {
+                language: String::new(),
+                lines: vec!["target:".to_string(), "\tcc main.c".to_string()],
+            }]
+        );
+
+        // 4) Código indentado conserva la línea en blanco antes del párrafo siguiente.
+        let with_blank = crate::parser::parse_markdown("    código\n\nPárrafo siguiente");
+        assert_eq!(
+            with_blank,
+            vec![
+                Block::CodeBlock {
+                    language: String::new(),
+                    lines: vec!["código".to_string()],
+                },
+                Block::Blank,
+                Block::Paragraph {
+                    inline: vec![InlineNode::Text("Párrafo siguiente".to_string())],
+                },
+            ]
+        );
+
+        // 5) Código indentado dentro de elemento de lista.
+        let in_list = crate::parser::parse_markdown("- Paso:\n\n      echo hola");
+        match &in_list[0] {
+            Block::List { items, .. } => {
+                assert!(items[0].blocks.iter().any(|b| matches!(
+                    b,
+                    Block::CodeBlock { language, lines }
+                        if language.is_empty() && lines == &["echo hola".to_string()]
+                )));
+            }
+            other => panic!("Se esperaba List, llegó {other:?}"),
+        }
     }
 }

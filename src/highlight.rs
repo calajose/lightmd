@@ -33,6 +33,14 @@ pub struct Span {
 pub const MAX_HIGHLIGHT_LINES: usize = 2_000;
 pub const MAX_HIGHLIGHT_BYTES: usize = 200_000;
 
+/// Modo de léxico específico para constructos que requieren tratamiento propio.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum HighlightMode {
+    Generic,
+    Shell,
+    Markdown,
+}
+
 /// Especificación interna de un lenguaje.
 #[derive(Debug, Clone, Copy)]
 pub struct LangSpec {
@@ -42,6 +50,8 @@ pub struct LangSpec {
     pub keywords: &'static [&'static str],
     pub types: &'static [&'static str],
     pub case_insensitive: bool,
+    multiline_strings: bool,
+    mode: HighlightMode,
 }
 
 const RUST_KEYWORDS: &[&str] = &[
@@ -293,6 +303,8 @@ fn spec_for(language: &str) -> Option<LangSpec> {
             keywords: RUST_KEYWORDS,
             types: RUST_TYPES,
             case_insensitive: false,
+            multiline_strings: true,
+            mode: HighlightMode::Generic,
         },
         "python" => LangSpec {
             line_comments: &["#"],
@@ -301,6 +313,8 @@ fn spec_for(language: &str) -> Option<LangSpec> {
             keywords: PY_KEYWORDS,
             types: PY_TYPES,
             case_insensitive: false,
+            multiline_strings: false,
+            mode: HighlightMode::Generic,
         },
         "javascript" => LangSpec {
             line_comments: &["//"],
@@ -309,6 +323,8 @@ fn spec_for(language: &str) -> Option<LangSpec> {
             keywords: JS_KEYWORDS,
             types: JS_TYPES,
             case_insensitive: false,
+            multiline_strings: true,
+            mode: HighlightMode::Generic,
         },
         "json" => LangSpec {
             line_comments: &[],
@@ -317,6 +333,8 @@ fn spec_for(language: &str) -> Option<LangSpec> {
             keywords: &["true", "false", "null"],
             types: &[],
             case_insensitive: false,
+            multiline_strings: false,
+            mode: HighlightMode::Generic,
         },
         "toml" => LangSpec {
             line_comments: &["#"],
@@ -325,6 +343,8 @@ fn spec_for(language: &str) -> Option<LangSpec> {
             keywords: &["true", "false"],
             types: &[],
             case_insensitive: false,
+            multiline_strings: false,
+            mode: HighlightMode::Generic,
         },
         "yaml" => LangSpec {
             line_comments: &["#"],
@@ -333,6 +353,8 @@ fn spec_for(language: &str) -> Option<LangSpec> {
             keywords: &["true", "false", "null", "yes", "no", "on", "off"],
             types: &[],
             case_insensitive: false,
+            multiline_strings: false,
+            mode: HighlightMode::Generic,
         },
         "shell" => LangSpec {
             line_comments: &["#"],
@@ -341,6 +363,8 @@ fn spec_for(language: &str) -> Option<LangSpec> {
             keywords: SHELL_KEYWORDS,
             types: &[],
             case_insensitive: false,
+            multiline_strings: false,
+            mode: HighlightMode::Shell,
         },
         "c" => LangSpec {
             line_comments: &["//"],
@@ -349,6 +373,8 @@ fn spec_for(language: &str) -> Option<LangSpec> {
             keywords: C_KEYWORDS,
             types: C_TYPES,
             case_insensitive: false,
+            multiline_strings: true,
+            mode: HighlightMode::Generic,
         },
         "sql" => LangSpec {
             line_comments: &["--"],
@@ -357,14 +383,18 @@ fn spec_for(language: &str) -> Option<LangSpec> {
             keywords: SQL_KEYWORDS,
             types: SQL_TYPES,
             case_insensitive: true,
+            multiline_strings: true,
+            mode: HighlightMode::Generic,
         },
         "markdown" => LangSpec {
             line_comments: &[],
             block_comments: None,
-            strings: &['"', '\'', '`'],
+            strings: &[],
             keywords: MARKDOWN_KEYWORDS,
             types: &[],
             case_insensitive: false,
+            multiline_strings: false,
+            mode: HighlightMode::Markdown,
         },
         "html" => LangSpec {
             line_comments: &[],
@@ -373,6 +403,8 @@ fn spec_for(language: &str) -> Option<LangSpec> {
             keywords: HTML_KEYWORDS,
             types: &[],
             case_insensitive: true,
+            multiline_strings: true,
+            mode: HighlightMode::Generic,
         },
         "css" => LangSpec {
             line_comments: &[],
@@ -381,6 +413,8 @@ fn spec_for(language: &str) -> Option<LangSpec> {
             keywords: CSS_KEYWORDS,
             types: &[],
             case_insensitive: true,
+            multiline_strings: true,
+            mode: HighlightMode::Generic,
         },
         _ => return None,
     };
@@ -438,9 +472,95 @@ fn lex(code: &str, spec: &LangSpec) -> Vec<Span> {
     let bytes = code.as_bytes();
     let mut spans: Vec<Span> = Vec::new();
     let mut i = 0usize;
+    let mut pending_heredoc: Option<(bool, String)> = None;
+    let mut in_heredoc: Option<(bool, String)> = None;
 
     while i < bytes.len() {
+        if in_heredoc.is_none() && pending_heredoc.is_some() && bytes[i] == b'\n' {
+            i += 1;
+            in_heredoc = pending_heredoc.take();
+            continue;
+        }
+
+        if let Some((strip_tabs, delim)) = &in_heredoc {
+            if bytes[i] == b'\n' {
+                i += 1;
+                continue;
+            }
+            let line_end = code[i..]
+                .find('\n')
+                .map(|off| i + off)
+                .unwrap_or(code.len());
+            let line = &code[i..line_end];
+            let candidate = if *strip_tabs {
+                line.trim_start_matches('\t')
+            } else {
+                line
+            };
+            if candidate == delim {
+                push_span(&mut spans, i, line_end, TokenKind::String);
+                in_heredoc = None;
+            } else {
+                push_span(&mut spans, i, line_end, TokenKind::String);
+            }
+            i = line_end;
+            continue;
+        }
+
         let rest = &code[i..];
+
+        // Constructos propios de Markdown (cercas triples/tildes y code spans).
+        if spec.mode == HighlightMode::Markdown {
+            if let Some((marker, open_len)) = match_markdown_fence_open(code, i) {
+                let fence_start = i;
+                let mut j = i;
+                let mut found_close = false;
+                if let Some(nl) = code[j..].find('\n') {
+                    j += nl + 1;
+                    while j <= bytes.len() {
+                        if let Some(close_end) =
+                            match_markdown_fence_close(code, j, marker, open_len)
+                        {
+                            push_span(&mut spans, fence_start, close_end, TokenKind::String);
+                            i = close_end;
+                            found_close = true;
+                            break;
+                        }
+                        match code[j..].find('\n') {
+                            Some(next_nl) => j += next_nl + 1,
+                            None => break,
+                        }
+                    }
+                }
+                if !found_close {
+                    push_span(&mut spans, fence_start, bytes.len(), TokenKind::String);
+                    i = bytes.len();
+                }
+                continue;
+            }
+            if rest.starts_with('`') {
+                let run = rest.chars().take_while(|&c| c == '`').count();
+                if (1..=2).contains(&run) {
+                    if let Some(close_end) = find_backtick_close(code, i + run, run) {
+                        push_span(&mut spans, i, close_end, TokenKind::String);
+                        i = close_end;
+                        continue;
+                    }
+                }
+            }
+        }
+
+        // Heredocs en shell (`<<EOF`, `<<'EOF'`, `<<"EOF"`, `<<-EOF`).
+        if spec.mode == HighlightMode::Shell {
+            if let Some((op_len, tok_start, tok_end, strip_tabs, delim)) = parse_shell_heredoc(rest)
+            {
+                push_span(&mut spans, i, i + op_len, TokenKind::Operator);
+                push_span(&mut spans, i + tok_start, i + tok_end, TokenKind::String);
+                pending_heredoc = Some((strip_tabs, delim));
+                i += tok_end;
+                continue;
+            }
+        }
 
         // Comentario de línea.
         if spec.line_comments.iter().any(|p| rest.starts_with(*p)) {
@@ -467,10 +587,16 @@ fn lex(code: &str, spec: &LangSpec) -> Vec<Span> {
         // Cadena.
         let ch = rest.chars().next().unwrap();
         if spec.strings.contains(&ch) {
-            let end = scan_string(code, i, ch);
-            push_span(&mut spans, i, end, TokenKind::String);
-            i = end;
-            continue;
+            if spec.multiline_strings {
+                let end = scan_string(code, i, ch);
+                push_span(&mut spans, i, end, TokenKind::String);
+                i = end;
+                continue;
+            } else if let Some(end) = scan_string_single_line(code, i, ch) {
+                push_span(&mut spans, i, end, TokenKind::String);
+                i = end;
+                continue;
+            }
         }
 
         // Número.
@@ -533,6 +659,170 @@ fn scan_string(code: &str, start: usize, quote: char) -> usize {
         }
     }
     code.len()
+}
+
+/// Escanea una cadena en una sola línea (para shell, python, yaml, toml, json).
+/// Devuelve `None` si no cierra antes del salto de línea (evitando tragarse el
+/// resto del bloque ante un apóstrofe suelto como `it's`).
+fn scan_string_single_line(code: &str, start: usize, quote: char) -> Option<usize> {
+    let mut escaped = false;
+    for (off, ch) in code[start + quote.len_utf8()..].char_indices() {
+        if ch == '\n' {
+            return None;
+        }
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        if ch == '\\' {
+            escaped = true;
+            continue;
+        }
+        if ch == quote {
+            return Some(start + quote.len_utf8() + off + ch.len_utf8());
+        }
+    }
+    None
+}
+
+/// Detecta apertura de cerca Markdown al inicio de línea (`0..=3` espacios + 3+ ` o ~`).
+fn match_markdown_fence_open(code: &str, pos: usize) -> Option<(char, usize)> {
+    if pos > 0 && code.as_bytes()[pos - 1] != b'\n' {
+        return None;
+    }
+    let line_end = code[pos..]
+        .find('\n')
+        .map(|off| pos + off)
+        .unwrap_or(code.len());
+    let line = &code[pos..line_end];
+    let mut spaces = 0usize;
+    let mut off = 0usize;
+    for ch in line.chars() {
+        if ch == ' ' && spaces < 3 {
+            spaces += 1;
+            off += 1;
+        } else {
+            break;
+        }
+    }
+    let rest = &line[off..];
+    let marker = rest.chars().next()?;
+    if marker != '`' && marker != '~' {
+        return None;
+    }
+    let run = rest.chars().take_while(|&c| c == marker).count();
+    if run < 3 {
+        return None;
+    }
+    if marker == '`' && rest[run..].contains('`') {
+        return None;
+    }
+    Some((marker, run))
+}
+
+/// Detecta línea de cierre de cerca Markdown en `line_start`.
+fn match_markdown_fence_close(
+    code: &str,
+    line_start: usize,
+    marker: char,
+    open_len: usize,
+) -> Option<usize> {
+    if line_start >= code.len() {
+        return None;
+    }
+    let line_end = code[line_start..]
+        .find('\n')
+        .map(|off| line_start + off)
+        .unwrap_or(code.len());
+    let line = &code[line_start..line_end];
+    let mut spaces = 0usize;
+    let mut off = 0usize;
+    for ch in line.chars() {
+        if ch == ' ' && spaces < 3 {
+            spaces += 1;
+            off += 1;
+        } else {
+            break;
+        }
+    }
+    let trimmed = line[off..].trim();
+    let count = trimmed.chars().take_while(|&c| c == marker).count();
+    if count >= open_len && count == trimmed.chars().count() {
+        Some(line_end)
+    } else {
+        None
+    }
+}
+
+/// Busca un cierre de code span inline de exactamente `run` acentos graves.
+fn find_backtick_close(code: &str, from: usize, run: usize) -> Option<usize> {
+    let mut search = from;
+    while search < code.len() {
+        let rel = code[search..].find('`')?;
+        let pos = search + rel;
+        let close_run = code[pos..].chars().take_while(|&c| c == '`').count();
+        if close_run == run {
+            return Some(pos + close_run);
+        }
+        search = pos + close_run;
+    }
+    None
+}
+
+/// Detecta un operador *heredoc* de shell (`<<EOF`, `<<'EOF'`, `<<"EOF"`, `<<-EOF`).
+/// Devuelve `(op_len, token_start_rel, token_end_rel, strip_tabs, delimitador)`.
+fn parse_shell_heredoc(rest: &str) -> Option<(usize, usize, usize, bool, String)> {
+    let after = rest.strip_prefix("<<")?;
+    if after.starts_with('<') {
+        return None;
+    }
+    let (strip_tabs, after_dash) = if let Some(r) = after.strip_prefix('-') {
+        (true, r)
+    } else {
+        (false, after)
+    };
+    let op_len = 2 + usize::from(strip_tabs);
+    let ws_len = after_dash
+        .bytes()
+        .take_while(|&b| b == b' ' || b == b'\t')
+        .count();
+    let tok_start = op_len + ws_len;
+    let tok = &rest[tok_start..];
+    let first = tok.chars().next()?;
+    if first == '\'' || first == '"' {
+        let body = &tok[first.len_utf8()..];
+        let close_rel = body.find(first)?;
+        let delim = &body[..close_rel];
+        if delim.is_empty()
+            || !delim
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+        {
+            return None;
+        }
+        let tok_end = tok_start + first.len_utf8() + close_rel + first.len_utf8();
+        Some((op_len, tok_start, tok_end, strip_tabs, delim.to_string()))
+    } else {
+        let word_len = tok
+            .chars()
+            .take_while(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
+            .count();
+        if word_len == 0 {
+            return None;
+        }
+        let delim = &tok[..word_len];
+        let first_ch = delim.chars().next()?;
+        if !first_ch.is_ascii_alphabetic() && first_ch != '_' {
+            return None;
+        }
+        Some((
+            op_len,
+            tok_start,
+            tok_start + word_len,
+            strip_tabs,
+            delim.to_string(),
+        ))
+    }
 }
 
 fn scan_number(code: &str, start: usize) -> usize {
@@ -682,5 +972,61 @@ mod tests {
         assert!(highlight("rust", &too_many).is_none());
         let big_line = vec!["x".repeat(MAX_HIGHLIGHT_BYTES + 1)];
         assert!(highlight("rust", &big_line).is_none());
+    }
+
+    #[test]
+    fn test_markdown_fenced_block_does_not_split_triple_backticks() {
+        // A-71 / FR-010: un bloque Markdown con cerca triple interna nunca debe
+        // trocear ``` en String("``") + String("`...`") + String("``").
+        let code = "```bash\necho \"hola\"\n```\n# Título";
+        let spans = highlight(
+            "markdown",
+            &code.lines().map(str::to_string).collect::<Vec<_>>(),
+        )
+        .expect("markdown soportado");
+        for pair in spans.windows(2) {
+            assert!(pair[0].end <= pair[1].start, "spans solapantes: {spans:?}");
+        }
+        assert!(
+            !spans
+                .iter()
+                .any(|s| &code[s.start..s.end] == "``" || &code[s.start..s.end] == "```"),
+            "la cerca triple no debe partirse: {spans:?}"
+        );
+        assert!(
+            spans
+                .iter()
+                .any(|s| s.kind == TokenKind::String && code[s.start..s.end].starts_with("```bash")),
+            "el bloque cercado debe marcarse limpiamente: {spans:?}"
+        );
+    }
+
+    #[test]
+    fn test_shell_unclosed_quote_and_heredoc_do_not_corrupt_following_lines() {
+        // A-71 / FR-010: comilla simple sin cerrar no traga líneas siguientes.
+        let code_apos = "echo it's a test\necho normal line\n# comentario";
+        let spans_apos = spans_of("bash", code_apos);
+        assert!(
+            spans_apos.contains(&("echo".into(), TokenKind::Keyword)),
+            "echo tras apóstrofe debe seguir siendo keyword: {spans_apos:?}"
+        );
+        assert!(
+            spans_apos.contains(&("# comentario".into(), TokenKind::Comment)),
+            "el comentario en la línea 3 no debe quedar dentro de una cadena: {spans_apos:?}"
+        );
+
+        // Heredoc <<'EOF' trata su cuerpo como literal; tras EOF se reanuda el resaltado shell.
+        let code_heredoc = "cat >> .gitignore <<'EOF'\n# literal dentro del heredoc\nEOF\necho ok";
+        let spans_heredoc = spans_of("bash", code_heredoc);
+        assert!(
+            !spans_heredoc
+                .iter()
+                .any(|(t, k)| *k == TokenKind::Comment && t.contains("literal dentro")),
+            "el cuerpo del heredoc no debe colorearse como comentario shell: {spans_heredoc:?}"
+        );
+        assert!(
+            spans_heredoc.contains(&("echo".into(), TokenKind::Keyword)),
+            "tras EOF el resaltado shell debe continuar: {spans_heredoc:?}"
+        );
     }
 }

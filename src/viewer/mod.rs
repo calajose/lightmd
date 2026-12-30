@@ -22,8 +22,10 @@ use std::fs;
 use std::path::PathBuf;
 use std::time::Instant;
 
-// Submódulos de la partición de `viewer.rs` (feature `011` / US5-AC1).
+// Submódulos de la partición de `viewer.rs` (feature `011` / US5) y soporte
+// de frontmatter/callouts (feature `012` / US4).
 mod app;
+mod callouts;
 mod code;
 mod document;
 mod inline_render;
@@ -51,7 +53,7 @@ pub const MAX_SEARCH_MATCHES: usize = 2000;
 /// T065 / data-model.md §5: máximo de bloques con spans en caché.
 pub const MAX_HIGHLIGHT_CACHE: usize = 256;
 
-type HighlightCache = RefCell<HashMap<usize, Vec<crate::highlight::Span>>>;
+type HighlightCache = RefCell<HashMap<(u64, usize), Vec<crate::highlight::Span>>>;
 
 /// Rango de zoom (A-15 / FR-015): fuente única de verdad para el `clamp`.
 pub const ZOOM_MIN: f32 = 0.7;
@@ -76,7 +78,7 @@ pub fn window_title(file_name: &str, version: &str) -> String {
 /// el indicador de FR-007. Se calcula una sola vez por documento (FR-013) y
 /// **después** del primer `Context::run`, porque egui no materializa las fuentes
 /// hasta entonces.
-fn collect_missing_chars(
+pub(super) fn collect_missing_chars(
     ctx: &egui::Context,
     unique: std::collections::HashSet<char>,
 ) -> std::collections::HashSet<char> {
@@ -85,7 +87,10 @@ fn collect_missing_chars(
     let bold = FontId::new(14.0, FontFamily::Name(BOLD_FONT_FAMILY.into()));
     let mut missing = std::collections::HashSet::new();
     for c in unique {
-        if fonts::is_invisible(c) {
+        // A-69 / FR-001: `\n` y `\r` los procesa `epaint` como saltos de línea,
+        // no tienen glifo propio (`has_glyph('\n') == false`) y jamás deben
+        // registrarse como caracteres faltantes.
+        if fonts::is_invisible(c) || fonts::is_line_break(c) {
             continue;
         }
         let mut probe = [0u8; 4];
@@ -216,7 +221,7 @@ pub struct MarkdownViewerApp {
     pub pending_register_confirm: Option<PendingLinuxConfirm>,
     /// FR-011: modal informativo (errores o instrucciones de Windows).
     pub registration_info_modal: Option<(String, String)>,
-    /// T065: spans de resaltado por bloque (clave = dirección de `lines`).
+    /// T065: spans de resaltado por bloque (clave = `(doc_generation, block_idx)`).
     pub highlight_cache: HighlightCache,
     /// Caracteres únicos del documento y si hay que normalizar invisibles,
     /// pendientes de resolver en el primer `update` (FR-007, FR-010).

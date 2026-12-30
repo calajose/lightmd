@@ -38,6 +38,11 @@ pub struct ThemePalette {
 }
 
 impl ThemePalette {
+    /// Indica si esta paleta corresponde al modo oscuro.
+    pub fn is_dark(&self) -> bool {
+        self.bg.r() < 128
+    }
+
     pub fn dark() -> Self {
         Self {
             bg: Color32::from_rgb(0x1e, 0x1f, 0x22),
@@ -99,6 +104,79 @@ impl ThemePalette {
             syntax_comment: Color32::from_rgb(0x6a, 0x73, 0x7d),
             syntax_operator: Color32::from_rgb(0x5a, 0x3a, 0x8a),
             syntax_punctuation: Color32::from_rgb(0x4a, 0x53, 0x5d),
+        }
+    }
+}
+
+/// Colores de acento (barra lateral y título) y fondo suave para un *callout*
+/// de Obsidian en tema claro u oscuro (`data-model.md` §3.3 `callout_colors`, FR-012).
+pub fn callout_colors(
+    kind: &crate::callout::CalloutKind,
+    dark_mode: bool,
+    _palette: &ThemePalette,
+) -> (Color32, Color32) {
+    use crate::callout::CalloutKind;
+    if dark_mode {
+        match kind {
+            CalloutKind::Note | CalloutKind::Quote | CalloutKind::Custom(_) => (
+                Color32::from_rgb(0xb4, 0xc2, 0xd4),
+                Color32::from_rgb(0x23, 0x26, 0x2e),
+            ),
+            CalloutKind::Info => (
+                Color32::from_rgb(0x79, 0xc0, 0xff),
+                Color32::from_rgb(0x1d, 0x27, 0x35),
+            ),
+            CalloutKind::Tip | CalloutKind::Success => (
+                Color32::from_rgb(0x56, 0xd4, 0xa0),
+                Color32::from_rgb(0x1a, 0x2b, 0x26),
+            ),
+            CalloutKind::Important | CalloutKind::Example => (
+                Color32::from_rgb(0xd2, 0xa8, 0xff),
+                Color32::from_rgb(0x28, 0x21, 0x36),
+            ),
+            CalloutKind::Warning => (
+                Color32::from_rgb(0xf0, 0xb4, 0x5a),
+                Color32::from_rgb(0x2d, 0x26, 0x1d),
+            ),
+            CalloutKind::Danger => (
+                Color32::from_rgb(0xff, 0x94, 0x92),
+                Color32::from_rgb(0x31, 0x1f, 0x22),
+            ),
+            CalloutKind::Question => (
+                Color32::from_rgb(0xa5, 0xb4, 0xfc),
+                Color32::from_rgb(0x21, 0x24, 0x3a),
+            ),
+        }
+    } else {
+        match kind {
+            CalloutKind::Note | CalloutKind::Quote | CalloutKind::Custom(_) => (
+                Color32::from_rgb(0x3b, 0x4a, 0x5e),
+                Color32::from_rgb(0xf3, 0xf5, 0xf8),
+            ),
+            CalloutKind::Info => (
+                Color32::from_rgb(0x05, 0x50, 0xae),
+                Color32::from_rgb(0xef, 0xf6, 0xff),
+            ),
+            CalloutKind::Tip | CalloutKind::Success => (
+                Color32::from_rgb(0x0f, 0x6e, 0x56),
+                Color32::from_rgb(0xee, 0xf9, 0xf4),
+            ),
+            CalloutKind::Important | CalloutKind::Example => (
+                Color32::from_rgb(0x6f, 0x42, 0xc1),
+                Color32::from_rgb(0xf6, 0xf2, 0xfc),
+            ),
+            CalloutKind::Warning => (
+                Color32::from_rgb(0x8a, 0x4b, 0x08),
+                Color32::from_rgb(0xfe, 0xf7, 0xec),
+            ),
+            CalloutKind::Danger => (
+                Color32::from_rgb(0xb4, 0x23, 0x18),
+                Color32::from_rgb(0xfe, 0xf2, 0xf2),
+            ),
+            CalloutKind::Question => (
+                Color32::from_rgb(0x43, 0x38, 0xca),
+                Color32::from_rgb(0xf2, 0xf4, 0xff),
+            ),
         }
     }
 }
@@ -398,5 +476,57 @@ mod tests {
         assert!(ctx.fonts(|f| f.has_glyphs(&proportional, "Καλημέρα")));
         assert!(ctx.fonts(|f| f.has_glyphs(&proportional, "Здравствуйте")));
         assert!(ctx.fonts(|f| f.has_glyphs(&proportional, "😀 🚀 ⚠ ❤")));
+    }
+
+    fn relative_luminance(c: Color32) -> f64 {
+        let lin = |v: u8| -> f64 {
+            let s = f64::from(v) / 255.0;
+            if s <= 0.03928 {
+                s / 12.92
+            } else {
+                ((s + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        0.2126 * lin(c.r()) + 0.7152 * lin(c.g()) + 0.0722 * lin(c.b())
+    }
+
+    fn contrast_ratio(a: Color32, b: Color32) -> f64 {
+        let (la, lb) = (relative_luminance(a), relative_luminance(b));
+        let (hi, lo) = if la > lb { (la, lb) } else { (lb, la) };
+        (hi + 0.05) / (lo + 0.05)
+    }
+
+    #[test]
+    fn test_callout_colors_meet_wcag_contrast_in_light_and_dark_themes() {
+        // US4 / FR-012 / data-model.md §3.3: contraste WCAG >= 4,5:1 para título y cuerpo.
+        use crate::callout::CalloutKind;
+        let kinds = [
+            CalloutKind::Note,
+            CalloutKind::Info,
+            CalloutKind::Tip,
+            CalloutKind::Important,
+            CalloutKind::Warning,
+            CalloutKind::Danger,
+            CalloutKind::Success,
+            CalloutKind::Question,
+            CalloutKind::Example,
+            CalloutKind::Quote,
+            CalloutKind::Custom("aviso".into()),
+        ];
+        for (dark_mode, palette) in [(false, ThemePalette::light()), (true, ThemePalette::dark())] {
+            for kind in &kinds {
+                let (accent, bg) = callout_colors(kind, dark_mode, &palette);
+                let title_ratio = contrast_ratio(accent, bg);
+                let body_ratio = contrast_ratio(palette.fg, bg);
+                assert!(
+                    title_ratio >= 4.5,
+                    "contraste título insuficiente ({title_ratio:.2}:1) para {kind:?} dark={dark_mode}"
+                );
+                assert!(
+                    body_ratio >= 4.5,
+                    "contraste cuerpo insuficiente ({body_ratio:.2}:1) para {kind:?} dark={dark_mode}"
+                );
+            }
+        }
     }
 }

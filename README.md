@@ -43,7 +43,7 @@ De ahí que LightMD sea un **visor**, no un organizador ni un editor:
 - **Arranque instantáneo** y bajo consumo de memoria en un único binario nativo.
 - **Soporte nativo de Wayland, X11 y Windows**: todo el documento se dibuja en un único *framebuffer* sin crear sub-ventanas X11 por tabla o bloque.
 - **Apertura robusta:** archivos `.md`, `.markdown`, `.mdown`, `.mkd` y `.txt`, con la codificación detectada automáticamente (UTF-8, UTF-16 con BOM o Latin-1 como último recurso).
-- Encabezados con jerarquía tipográfica, listas (ordenadas y no ordenadas), tareas (`[x]` / `[ ]`) **con sangrado jerárquico**, citas con barra lateral —las líneas `>` consecutivas se agrupan y `>>` se anida— y bloques de código con botón **«Copiar»** que **conservan los tabuladores tal cual**.
+- Encabezados con jerarquía tipográfica, listas (ordenadas y no ordenadas), tareas (`[x]` / `[ ]`) **con sangrado jerárquico**, citas con barra lateral —las líneas `>` consecutivas se agrupan y `>>` se anida—, **frontmatter YAML inicial**, ***callouts* de Obsidian** (`> [!info]`, `> [!tip]`, `> [!important]`, `> [!warning]`) y bloques de código multilínea con **ajuste automático de línea**, botón **«Copiar»** (que conserva el texto original y los tabuladores tal cual) y cabecera limpia con el lenguaje cuando está declarado.
 - Negrita con **fuente negrita real embebida** en el binario, cursiva, código en línea con pastilla de color, enlaces clicables (locales y web), imágenes y tachado.
 - **Enlaces con ancla:** `informe.md#sección` o `#título` abren el documento y desplazan el scroll al encabezado correspondiente.
 - **Imágenes como enlaces:** `![alt](ruta)` se muestra como `🖼 [alt]` clicable en lugar de incrustar la textura en el documento.
@@ -73,8 +73,9 @@ Desde la **0.8.0** el parser es propio y cubre, sin dependencias externas:
 | Entidades | Nominales y numéricas conocidas (`&amp;`, `&#233;`, `&#xE9;`); las desconocidas quedan literales. |
 | Párrafos | Líneas consecutivas forman un párrafo; dos espacios finales o `\` final producen salto duro. |
 | Listas | Multilínea y anidadas, ordenadas con `.` o `)` respetando el número inicial, tareas `[x]`/`[ ]`. |
-| Citas | Contienen cualquier bloque (párrafos, listas, encabezados, tablas, código) y anidan con `>`/`>>`. |
-| Código | Cercas `` ``` ``/`~~~` de longitud variable y bloques indentados con 4 espacios o un tabulador. |
+| Citas y *callouts* | Contienen cualquier bloque (párrafos, listas, encabezados, tablas, código), anidan con `>`/`>>` y reconocen *callouts* de Obsidian (`> [!tipo]` con título opcional o predeterminado) en tema claro y oscuro. |
+| Código | Cercas `` ``` ``/`~~~` de longitud variable (con sangría de 0–3 espacios y lenguaje limpio) y bloques indentados con 4 espacios o un tabulador, con ajuste visual de línea y copia fiel. |
+| Frontmatter YAML | Bloque inicial delimitado por `---` al comienzo del documento; se presenta como tarjeta compacta de metadatos sin alterar las reglas horizontales sueltas. |
 | Tablas | Separador GFM obligatorio, `\|` literal, barras dentro de code spans, formato inline en celdas, alineación por el primer separador. |
 | Notas al pie | `[^id]` y `[^id]: …` con párrafos de continuación, numeración por primera referencia y enlaces de ida/vuelta `↩`. |
 | Resaltado | Rust, Python, JavaScript/TypeScript, JSON, TOML, YAML, shell, C/C++, HTML/CSS, SQL y Markdown. |

@@ -50,14 +50,22 @@ pub fn is_invisible(c: char) -> bool {
     )
 }
 
+/// Caracteres de salto de línea estructurales que el motor de maquetación
+/// (`epaint`) procesa como separadores de párrafo, nunca como glifos faltantes
+/// (A-69 / FR-001 / FR-002).
+pub fn is_line_break(c: char) -> bool {
+    matches!(c, '\n' | '\r')
+}
+
 /// Sustituye **1 a 1** cada carácter sin glifo por [`REPLACEMENT_CHAR`] y deja
-/// intactos los invisibles de [`is_invisible`]. El número de caracteres no
-/// cambia, así que los índices de búsqueda siguen siendo válidos (FR-007,
-/// FR-011; `data-model.md`: `CoberturaDeGlifos.disponible`).
+/// intactos los saltos de línea de [`is_line_break`] y los invisibles de
+/// [`is_invisible`]. El número de caracteres no cambia, así que los índices de
+/// búsqueda siguen siendo válidos (FR-007, FR-011; `data-model.md`:
+/// `CoberturaDeGlifos.disponible`).
 pub fn substitute_missing(text: &str, has_glyph: impl Fn(char) -> bool) -> String {
     let mut out = String::with_capacity(text.len());
     for ch in text.chars() {
-        if is_invisible(ch) || has_glyph(ch) {
+        if is_line_break(ch) || is_invisible(ch) || has_glyph(ch) {
             out.push(ch);
         } else {
             out.push(REPLACEMENT_CHAR);
@@ -120,7 +128,10 @@ pub fn display_text(text: &str) -> Cow<'_, str> {
     let normalize = NORMALIZE.with(|n| n.get());
     MISSING.with(|m| {
         let missing = m.borrow();
-        let needs_missing = !missing.is_empty() && text.chars().any(|c| missing.contains(&c));
+        let needs_missing = !missing.is_empty()
+            && text
+                .chars()
+                .any(|c| missing.contains(&c) && !is_line_break(c));
         let needs_zero_width = normalize
             && text
                 .chars()
@@ -157,7 +168,9 @@ fn rewrite_for_display(text: &str, missing: &std::collections::HashSet<char>) ->
 }
 
 fn char_for_display(ch: char, missing: &std::collections::HashSet<char>) -> char {
-    if is_invisible(ch) {
+    if is_line_break(ch) {
+        ch
+    } else if is_invisible(ch) {
         if epaint_invisible(ch) {
             ch
         } else {
@@ -679,5 +692,28 @@ mod tests {
         // V8: lo que no procede de un nodo reescrito no se toca.
         assert_eq!(map_copied_text("otro texto"), None);
         clear_copy_registry();
+    }
+
+    #[test]
+    fn test_line_breaks_are_never_substituted_by_replacement_char() {
+        // A-69 / FR-001 / FR-002: los saltos de línea `\n` y `\r` son
+        // estructurales; jamás se sustituyen por `◻` aunque figuren en `MISSING`.
+        assert!(is_line_break('\n'));
+        assert!(is_line_break('\r'));
+        assert!(!is_line_break('\t'));
+        assert!(!is_line_break('a'));
+
+        // `is_invisible` conserva su contrato previo (`!is_invisible('\n')`).
+        assert!(!is_invisible('\n'));
+
+        assert_eq!(substitute_missing("a\nb", |c| c != '\n'), "a\nb");
+        assert_eq!(substitute_missing("\n\r", |_| false), "\n\r");
+
+        let mut missing = HashSet::new();
+        missing.insert('\n');
+        set_missing_chars(missing);
+        assert!(matches!(display_text("l1\nl2"), Cow::Borrowed("l1\nl2")));
+        assert_eq!(display_text("l1\nl2").as_ref(), "l1\nl2");
+        set_missing_chars(HashSet::new());
     }
 }

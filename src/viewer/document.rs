@@ -457,6 +457,8 @@ impl MarkdownViewerApp {
                         let resp = render_block(
                             ui,
                             block,
+                            block_idx,
+                            self.doc_generation,
                             0,
                             zoom,
                             palette,
@@ -581,6 +583,14 @@ pub(super) fn collect_footnote_refs_in_block(
                 collect_footnote_refs_in_block(child, block_idx, out);
             }
         }
+        Block::Callout { title, blocks, .. } => {
+            if let Some(nodes) = title {
+                collect_footnote_refs_inline(nodes, block_idx, out);
+            }
+            for child in blocks {
+                collect_footnote_refs_in_block(child, block_idx, out);
+            }
+        }
         Block::List { items, .. } => {
             for item in items {
                 for child in &item.blocks {
@@ -599,6 +609,7 @@ pub(super) fn collect_footnote_refs_in_block(
             }
         }
         Block::FootnoteSection { .. }
+        | Block::Frontmatter { .. }
         | Block::CodeBlock { .. }
         | Block::Html(_)
         | Block::HorizontalRule
@@ -781,5 +792,54 @@ mod tests {
             (virtual_height - full_height).abs() < 1.5,
             "altura total distinta con virtualización: {virtual_height} vs {full_height}"
         );
+    }
+
+    #[test]
+    fn test_highlight_cache_isolated_by_doc_generation_and_block_idx() {
+        // FR-006 / A-70: la caché de resaltado usa `(doc_generation, block_idx)`
+        // y se limpia al aplicar un nuevo documento.
+        let ctx = egui::Context::default();
+        register_bold_font(&ctx);
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                ui.label("init");
+            });
+        });
+
+        let mut app = test_app();
+        let palette = ThemePalette::light();
+        app.blocks = parse_markdown("```rust\nfn a() {}\n```\n\n```\n```\n\n```\n```\n");
+        app.doc_generation = 1;
+
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 600.0))),
+            ..Default::default()
+        };
+        let _ = ctx.run(input, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                app.render_document(ctx, ui, &palette);
+            });
+        });
+
+        let keys: Vec<(u64, usize)> = app.highlight_cache.borrow().keys().copied().collect();
+        assert_eq!(
+            keys.len(),
+            3,
+            "cada bloque tiene su clave (gen, block_idx): {keys:?}"
+        );
+        assert!(keys.iter().all(|&(g, _)| g == 1));
+
+        // Al aplicar un nuevo documento se limpia la caché y cambia la generación.
+        app.apply_loaded_doc(
+            &ctx,
+            PathBuf::from("/tmp/otro.md"),
+            LoadedDoc {
+                content: "```rust\nlet y = 2;\n```\n".to_string(),
+                blocks: parse_markdown("```rust\nlet y = 2;\n```\n"),
+                parse_ms: 0.1,
+            },
+        );
+        assert!(app.highlight_cache.borrow().is_empty());
+        assert_eq!(app.doc_generation, 2);
     }
 }
