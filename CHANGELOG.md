@@ -6,6 +6,61 @@ and this project adheres to [Semantic Versioning][semver].
 [semver]: https://semver.org/
 ## [Unreleased]
 
+## [0.10.0] - 2026-12-30
+
+Sexta entrega de la fase de mantenimiento (spec `012-fix-code-block-rendering`):
+corrección del renderizado y parseo de bloques de código, ajuste automático de
+línea (*soft wrap*), cabecera limpia y soporte de **frontmatter YAML** y
+***callouts* de Obsidian**. Cierra las anomalías **A-69…A-72** (registradas
+antes de tocar el código), sin dependencias externas nuevas.
+
+### Fixed
+
+- **Bloques de código multilínea colapsados en una sola línea con `◻` (US1,
+  cierra A-69)**: `collect_missing_chars` marcaba `\n` (U+000A) como carácter
+  sin glifo y `display_text` lo sustituía por `◻`, colapsando todos los bloques
+  de código multilínea y los saltos duros de párrafos/citas. Los saltos de
+  línea (`\n`, `\r`) quedan ahora protegidos en dos capas (`fonts::is_line_break`)
+  y se dibujan renglón a renglón —también con `Ctrl+F` activo— conservando los
+  tokens del resaltado de sintaxis alineados.
+- **Líneas largas recortadas y scroll horizontal frágil en código (US2, cierra
+  A-70)**: se elimina `ScrollArea::horizontal()` de los bloques de código y se
+  aplica ajuste automático de línea (*soft wrap*) al ancho disponible del
+  contenedor (incluidas líneas continuas sin espacios), manteniendo intacto el
+  texto original al copiar. La caché de resaltado pasa a indexarse de forma
+  determinista por `(doc_generation, block_idx)` sin direcciones de memoria.
+- **Parseo y resaltado de bloques de código (US3, cierra A-71)**:
+  - Las cercas con 1–3 espacios de sangría descuentan esa sangría de sus líneas
+    interiores, las cercas con 4 espacios se tratan como código indentado literal
+    y la cabecera toma el primer token limpio de la cadena de información.
+  - Los bloques de código indentados reconocen tabuladores iniciales (`\t` = 4
+    columnas, restaurando FR-021 de la spec `008`), se admiten dentro de listas
+    y conservan la línea en blanco posterior (`Block::Blank`).
+  - El resaltado de sintaxis evita trocear cercas triples en bloques `markdown`,
+    impide que una comilla simple sin cerrar en `shell`/`python`/`yaml`/`toml`/`json`
+    engulle las líneas siguientes y reconoce *heredocs* en `shell`.
+
+### Added
+
+- **Ajuste automático de línea (*soft wrap*) y cabecera limpia en bloques de
+  código (US2)**: las líneas largas se ajustan al ancho disponible sin exigir
+  scroll horizontal, la cabecera muestra el identificador de lenguaje solo
+  cuando la cerca lo declara (sin «código» en bloques sin lenguaje ni números
+  de línea) junto al botón «Copiar».
+- **Soporte de frontmatter YAML inicial (US4, cierra A-72)**: un bloque YAML
+  delimitado por `---` al comienzo del documento se representa como una tarjeta
+  compacta y legible de metadatos, sin convertirse en una regla horizontal ni en
+  un encabezado H2 espurio, manteniendo sus claves y valores indexados en
+  `Ctrl+F`. Un `---` suelto o sin cierre conserva su interpretación Markdown
+  estándar.
+- **Soporte de *callouts* de Obsidian (US4, cierra A-72)**: las citas
+  `> [!tipo]` (como `[!info]`, `[!tip]`, `[!important]`, `[!warning]`, `[!note]`,
+  `[!danger]` y etiquetas personalizadas) se dibujan como recuadros destacados
+  con barra lateral de color, contraste WCAG ≥ 4,5:1 en tema claro y oscuro,
+  título formateado o predeterminado en español, soporte íntegro de bloques
+  internos (párrafos, listas, tablas y bloques de código) y búsqueda `Ctrl+F`
+  sobre título y cuerpo. Las citas `>` normales conservan su formato habitual.
+
 ## [0.9.0] - 2026-12-21
 
 Quinta entrega de la fase de mantenimiento (spec `011-hardening-performance`):
