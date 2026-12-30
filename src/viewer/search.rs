@@ -530,4 +530,49 @@ mod tests {
             vec!["aa"]
         );
     }
+
+    #[test]
+    fn test_multiline_code_and_hard_break_keep_newlines_with_search_and_missing() {
+        // A-69 / FR-002 / FR-003: con `MISSING = {'\n'}` y búsqueda activa, tanto
+        // un bloque de código multilínea como un salto duro en texto conservan `'\n'`.
+        let mut missing = std::collections::HashSet::new();
+        missing.insert('\n');
+        fonts::set_missing_chars(missing);
+
+        let palette = ThemePalette::dark();
+        let fmt = TextFormat::default();
+        let mut job = LayoutJob::default();
+        let mut counter = 0usize;
+        append_text_with_search(
+            &mut job,
+            "línea uno  \nlínea dos",
+            &fmt,
+            false,
+            "dos",
+            Some(0),
+            &mut counter,
+            &palette,
+        );
+        assert_eq!(counter, 1);
+        assert_eq!(job_text(&job), "línea uno  \nlínea dos");
+        assert!(!job.text.contains(fonts::REPLACEMENT_CHAR));
+
+        let mut code_job = LayoutJob::default();
+        let mut code_counter = 0usize;
+        append_text_with_search(
+            &mut code_job,
+            "echo 1\n\necho 2",
+            &fmt,
+            false,
+            "echo",
+            Some(1),
+            &mut code_counter,
+            &palette,
+        );
+        assert_eq!(code_counter, 2);
+        assert_eq!(job_text(&code_job), "echo 1\n\necho 2");
+        assert!(!code_job.text.contains(fonts::REPLACEMENT_CHAR));
+
+        fonts::set_missing_chars(std::collections::HashSet::new());
+    }
 }

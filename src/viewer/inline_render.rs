@@ -1,5 +1,6 @@
 //! Render de elementos inline — feature `011` / US5.
 
+use super::callouts::{render_callout_block, render_frontmatter_block};
 use super::code::render_code_block;
 use super::search::append_text_with_search;
 use super::table::render_table_block;
@@ -484,6 +485,8 @@ pub(super) fn token_color(kind: crate::highlight::TokenKind, palette: &ThemePale
 pub(super) fn render_block(
     ui: &mut Ui,
     block: &Block,
+    block_idx: usize,
+    doc_generation: u64,
     depth: usize,
     zoom: f32,
     palette: &ThemePalette,
@@ -571,6 +574,8 @@ pub(super) fn render_block(
                         render_block(
                             ui,
                             child,
+                            block_idx,
+                            doc_generation,
                             depth,
                             zoom,
                             palette,
@@ -636,6 +641,8 @@ pub(super) fn render_block(
                                 render_block(
                                     ui,
                                     child,
+                                    block_idx,
+                                    doc_generation,
                                     depth + 1,
                                     zoom,
                                     palette,
@@ -671,6 +678,8 @@ pub(super) fn render_block(
                 match_counter,
                 copied_code,
                 highlight_cache,
+                doc_generation,
+                block_idx,
             );
             ui.add_space(6.0 * zoom);
             Some(resp)
@@ -707,6 +716,37 @@ pub(super) fn render_block(
             ui.add_space(4.0 * zoom);
             None
         }
+        Block::Frontmatter { entries, raw } => render_frontmatter_block(
+            ui,
+            entries,
+            raw,
+            zoom,
+            palette,
+            active_query,
+            active_occurrence,
+            match_counter,
+        ),
+        Block::Callout {
+            kind,
+            title,
+            blocks,
+        } => render_callout_block(
+            ui,
+            kind,
+            title.as_deref(),
+            blocks,
+            block_idx,
+            doc_generation,
+            depth,
+            zoom,
+            palette,
+            active_query,
+            active_occurrence,
+            match_counter,
+            clicked_link,
+            copied_code,
+            highlight_cache,
+        ),
         Block::FootnoteSection { notes } => {
             ui.add_space(10.0 * zoom);
             let avail_w = ui.available_width();
@@ -739,6 +779,8 @@ pub(super) fn render_block(
                             render_block(
                                 ui,
                                 child,
+                                block_idx,
+                                doc_generation,
                                 depth,
                                 zoom,
                                 palette,

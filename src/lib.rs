@@ -1,9 +1,11 @@
 //! LightMD Viewer — Visor Markdown ultraligero y nativo en Rust (egui/eframe).
 
 pub mod block;
+pub mod callout;
 pub mod diagnostics;
 pub mod encoding;
 pub mod fonts;
+pub mod frontmatter;
 pub mod highlight;
 pub mod inline;
 pub mod links;

@@ -9,6 +9,9 @@
 
 use std::collections::{HashMap, HashSet};
 
+pub use crate::callout::CalloutKind;
+pub use crate::frontmatter::FrontmatterEntry;
+
 /// Máximo de filas de tabla realmente dibujadas (`A-08`): el buscador sólo
 /// indexa las filas que el renderizador muestra.
 pub const MAX_TABLE_ROWS: usize = 500;
@@ -133,6 +136,15 @@ pub enum Block {
     HorizontalRule,
     Html(String),
     Blank,
+    Frontmatter {
+        entries: Vec<FrontmatterEntry>,
+        raw: String,
+    },
+    Callout {
+        kind: CalloutKind,
+        title: Option<Vec<InlineNode>>,
+        blocks: Vec<Block>,
+    },
     FootnoteSection {
         notes: Vec<FootnoteNote>,
     },
@@ -170,6 +182,34 @@ impl Block {
                 parts.join("\n")
             }
             Block::Html(s) => s.clone(),
+            Block::Frontmatter { entries, raw } => {
+                if !entries.is_empty() {
+                    entries
+                        .iter()
+                        .map(crate::frontmatter::entry_visible_text)
+                        .collect::<Vec<_>>()
+                        .join("\n")
+                } else {
+                    raw.clone()
+                }
+            }
+            Block::Callout {
+                kind,
+                title,
+                blocks,
+            } => {
+                let title_text = match title {
+                    Some(nodes) => inline_visible_text(nodes),
+                    None => kind.default_title(),
+                };
+                let body_text = join_block_text(blocks);
+                match (title_text.is_empty(), body_text.is_empty()) {
+                    (false, false) => format!("{title_text}\n{body_text}"),
+                    (false, true) => title_text,
+                    (true, false) => body_text,
+                    (true, true) => String::new(),
+                }
+            }
             Block::FootnoteSection { notes } => {
                 let mut parts: Vec<String> = Vec::with_capacity(notes.len());
                 for note in notes {
@@ -347,6 +387,12 @@ fn collect_footnote_order(blocks: &[Block], order: &mut Vec<String>) {
                 collect_refs_inline(inline, order);
             }
             Block::Quote { blocks } => collect_footnote_order(blocks, order),
+            Block::Callout { title, blocks, .. } => {
+                if let Some(nodes) = title {
+                    collect_refs_inline(nodes, order);
+                }
+                collect_footnote_order(blocks, order);
+            }
             Block::List { items, .. } => {
                 for item in items {
                     collect_footnote_order(&item.blocks, order);
@@ -362,8 +408,12 @@ fn collect_footnote_order(blocks: &[Block], order: &mut Vec<String>) {
                     }
                 }
             }
-            Block::FootnoteSection { .. } => {}
-            Block::CodeBlock { .. } | Block::Html(_) | Block::HorizontalRule | Block::Blank => {}
+            Block::FootnoteSection { .. }
+            | Block::Frontmatter { .. }
+            | Block::CodeBlock { .. }
+            | Block::Html(_)
+            | Block::HorizontalRule
+            | Block::Blank => {}
         }
     }
 }
@@ -392,6 +442,12 @@ fn assign_footnote_numbers(blocks: &mut [Block], numbers: &HashMap<String, usize
                 assign_refs_inline(inline, numbers);
             }
             Block::Quote { blocks } => assign_footnote_numbers(blocks, numbers),
+            Block::Callout { title, blocks, .. } => {
+                if let Some(nodes) = title {
+                    assign_refs_inline(nodes, numbers);
+                }
+                assign_footnote_numbers(blocks, numbers);
+            }
             Block::List { items, .. } => {
                 for item in items {
                     assign_footnote_numbers(&mut item.blocks, numbers);
@@ -407,8 +463,12 @@ fn assign_footnote_numbers(blocks: &mut [Block], numbers: &HashMap<String, usize
                     }
                 }
             }
-            Block::FootnoteSection { .. } => {}
-            Block::CodeBlock { .. } | Block::Html(_) | Block::HorizontalRule | Block::Blank => {}
+            Block::FootnoteSection { .. }
+            | Block::Frontmatter { .. }
+            | Block::CodeBlock { .. }
+            | Block::Html(_)
+            | Block::HorizontalRule
+            | Block::Blank => {}
         }
     }
 }
@@ -957,6 +1017,17 @@ mod tests {
         assert!(crate::block::parse_fence_open("```a`b").is_none());
         assert!(crate::block::parse_fence_open("~~~a`b").is_some());
         assert!(crate::block::parse_fence_open("``").is_none());
+        let blocks = parse_markdown("```bash title=\"install.sh\" {1-3}\necho ok\n```");
+        match &blocks[0] {
+            Block::CodeBlock { language, lines } => {
+                assert_eq!(language, "bash");
+                assert_eq!(lines, &["echo ok".to_string()]);
+            }
+            other => panic!("Se esperaba CodeBlock, llegó {other:?}"),
+        }
+        // A-08: el identificador del lenguaje no se indexa en la búsqueda.
+        assert!(!blocks[0].searchable_text().contains("bash"));
+        assert_eq!(blocks[0].searchable_text(), "echo ok");
     }
 
     #[test]
@@ -1277,6 +1348,73 @@ mod tests {
         assert_eq!(parse_markdown(md), parse_markdown(md));
     }
 
+    #[test]
+    fn test_frontmatter_and_callouts_parse_with_search_and_links() {
+        // US4 / FR-011 / FR-012: frontmatter YAML, callouts con código/tabla/enlaces/notas,
+        // y citas normales preservadas.
+        let md = "---\ntitle: Prueba\ntags: [a, b]\n---\n\n\
+                  > [!info] Ver [guía](guia.md)[^n]\n\
+                  > Detalle del cuerpo.\n\n\
+                  > [!warning]\n\
+                  > ```bash\n\
+                  > echo ok\n\
+                  > ```\n\n\
+                  > Cita normal\n\n\
+                  [^n]: Nota al pie";
+        let blocks = parse_markdown(md);
+        assert!(matches!(blocks[0], Block::Frontmatter { .. }));
+        assert_eq!(blocks[0].searchable_text(), "title: Prueba\ntags: [a, b]");
+
+        let callout1 = blocks.iter().find_map(|b| match b {
+            Block::Callout {
+                kind: CalloutKind::Info,
+                title,
+                blocks,
+            } => Some((title, blocks)),
+            _ => None,
+        });
+        assert!(callout1.is_some(), "debe existir callout Info");
+        let (title1, body1) = callout1.unwrap();
+        assert!(title1.is_some());
+        assert_eq!(
+            collect_link_targets(&blocks),
+            vec!["guia.md".to_string()],
+            "el enlace en el título del callout debe resolverse"
+        );
+        assert!(!body1.is_empty());
+        let fn_nums = collect_footnote_numbers(&blocks);
+        assert!(
+            fn_nums.iter().any(|(id, n)| id == "n" && *n == 1),
+            "la nota en el título del callout debe numerarse: {fn_nums:?}"
+        );
+
+        let callout_warn = blocks.iter().find(|b| {
+            matches!(
+                b,
+                Block::Callout {
+                    kind: CalloutKind::Warning,
+                    title: None,
+                    ..
+                }
+            )
+        });
+        assert!(callout_warn.is_some());
+        assert!(
+            callout_warn
+                .unwrap()
+                .searchable_text()
+                .contains("Advertencia"),
+            "el título predeterminado debe indexarse en searchable_text"
+        );
+        assert!(
+            matches!(
+                blocks.iter().find(|b| matches!(b, Block::Quote { .. })),
+                Some(Block::Quote { .. })
+            ),
+            "la cita normal debe permanecer como Block::Quote"
+        );
+    }
+
     // --- utilidades de test ------------------------------------------------
 
     fn count_links(blocks: &[Block]) -> usize {
@@ -1297,6 +1435,9 @@ mod tests {
             .map(|b| match b {
                 Block::Heading { inline, .. } | Block::Paragraph { inline } => in_inline(inline),
                 Block::Quote { blocks } => count_links(blocks),
+                Block::Callout { title, blocks, .. } => {
+                    title.as_deref().map(in_inline).unwrap_or(0) + count_links(blocks)
+                }
                 Block::List { items, .. } => items.iter().map(|i| count_links(&i.blocks)).sum(),
                 _ => 0,
             })
@@ -1327,6 +1468,12 @@ mod tests {
                     in_inline(inline, &mut out)
                 }
                 Block::Quote { blocks } => out.extend(collect_link_targets(blocks)),
+                Block::Callout { title, blocks, .. } => {
+                    if let Some(nodes) = title {
+                        in_inline(nodes, &mut out);
+                    }
+                    out.extend(collect_link_targets(blocks));
+                }
                 Block::List { items, .. } => {
                     for item in items {
                         out.extend(collect_link_targets(&item.blocks));
@@ -1360,6 +1507,12 @@ mod tests {
                     in_inline(inline, &mut out)
                 }
                 Block::Quote { blocks } => out.extend(collect_footnote_numbers(blocks)),
+                Block::Callout { title, blocks, .. } => {
+                    if let Some(nodes) = title {
+                        in_inline(nodes, &mut out);
+                    }
+                    out.extend(collect_footnote_numbers(blocks));
+                }
                 Block::List { items, .. } => {
                     for item in items {
                         out.extend(collect_footnote_numbers(&item.blocks));

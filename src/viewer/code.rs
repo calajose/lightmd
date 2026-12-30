@@ -4,7 +4,18 @@ use super::inline_render::token_color;
 use super::search::append_text_with_search;
 use super::*;
 
-// Sin cambio de firma: la agrupación de argumentos viaja en el refactor de
+/// Ancho mínimo de ajuste de línea en bloques de código para evitar colapsos en
+/// anidamientos profundos (`data-model.md` §3.2 `MIN_CODE_WRAP_WIDTH`, FR-005).
+pub(super) const MIN_CODE_WRAP_WIDTH: f32 = 120.0;
+
+/// Devuelve la etiqueta limpia de lenguaje para la cabecera del bloque de
+/// código (FR-007): primer término no vacío de la cadena de información, o
+/// `None` si la cerca no declara lenguaje.
+pub(super) fn display_language_label(language: &str) -> Option<&str> {
+    language.split_whitespace().next()
+}
+
+// Sin cambio de firma lógica: la agrupación de argumentos viaja en el refactor de
 // US5 (`specs/011-hardening-performance`, research.md R7).
 #[allow(clippy::too_many_arguments)]
 pub(super) fn render_code_block(
@@ -18,6 +29,8 @@ pub(super) fn render_code_block(
     match_counter: &mut usize,
     copied_code: &mut bool,
     highlight_cache: &HighlightCache,
+    doc_generation: u64,
+    block_idx: usize,
 ) -> egui::Response {
     let code_text = lines.join("\n");
     let frame = egui::Frame::NONE
@@ -27,9 +40,9 @@ pub(super) fn render_code_block(
 
     frame
         .show(ui, |ui| {
-            ui.set_min_width(ui.available_width().min(760.0));
+            let frame_inner_w = ui.available_width().max(MIN_CODE_WRAP_WIDTH);
 
-            // Barra superior de lenguaje + botón Copiar
+            // Barra superior limpia: etiqueta de lenguaje solo si existe + botón Copiar (FR-007)
             egui::Frame::NONE
                 .fill(palette.code_header_bg)
                 .corner_radius(CornerRadius {
@@ -41,17 +54,27 @@ pub(super) fn render_code_block(
                 .inner_margin(Margin::symmetric(12, 5))
                 .show(ui, |ui| {
                     ui.horizontal(|ui| {
-                        let lang_label = if language.is_empty() {
-                            "código"
-                        } else {
-                            language
-                        };
-                        ui.label(
-                            RichText::new(lang_label)
-                                .monospace()
-                                .size(12.0 * zoom)
-                                .strong()
-                                .color(palette.muted_fg),
+                        let header_w = ui.available_width();
+                        let button_reserve = 68.0 * zoom;
+                        let spacing_x = ui.spacing().item_spacing.x;
+                        let label_max_w = (header_w - button_reserve - spacing_x).max(24.0);
+                        ui.allocate_ui_with_layout(
+                            Vec2::new(label_max_w, ui.spacing().interact_size.y.max(16.0 * zoom)),
+                            egui::Layout::left_to_right(Align::Center),
+                            |ui| {
+                                if let Some(lang_label) = display_language_label(language) {
+                                    ui.add(
+                                        egui::Label::new(
+                                            RichText::new(lang_label)
+                                                .monospace()
+                                                .size(12.0 * zoom)
+                                                .strong()
+                                                .color(palette.muted_fg),
+                                        )
+                                        .truncate(),
+                                    );
+                                }
+                            },
                         );
                         ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                             if ui
@@ -66,56 +89,59 @@ pub(super) fn render_code_block(
                     });
                 });
 
-            // Cuerpo del bloque de código con scroll horizontal independiente
+            // Cuerpo del bloque de código con ajuste automático de línea (soft wrap, FR-005)
             egui::Frame::NONE
                 .inner_margin(Margin::symmetric(14, 10))
                 .show(ui, |ui| {
-                    ScrollArea::horizontal()
-                        .id_salt(("code_scroll", lines.as_ptr() as usize))
-                        .show(ui, |ui| {
-                            // A-05 / FR-005: el código también pasa por
-                            // `append_text_with_search`, igual que el resto del
-                            // documento; `code_text` es idéntico a
-                            // `Block::searchable_text`, así que los contadores
-                            // de ocurrencia cuadran exactamente.
-                            let query_lower = active_query.trim().to_lowercase();
-                            let mut job = LayoutJob::default();
-                            let format = TextFormat {
-                                font_id: FontId::new(13.0 * zoom, FontFamily::Monospace),
-                                color: palette.fg,
-                                ..Default::default()
-                            };
-                            if !query_lower.is_empty() {
-                                // V-04: el color de búsqueda tiene prioridad
-                                // sobre el color de token.
-                                append_text_with_search(
-                                    &mut job,
-                                    &code_text,
-                                    &format,
-                                    false,
-                                    &query_lower,
-                                    active_occurrence,
-                                    match_counter,
-                                    palette,
-                                );
-                            } else {
-                                let key = lines.as_ptr() as usize;
-                                let spans = {
-                                    let mut cache = highlight_cache.borrow_mut();
-                                    if !cache.contains_key(&key) {
-                                        if cache.len() >= MAX_HIGHLIGHT_CACHE {
-                                            cache.clear();
-                                        }
-                                        let value = crate::highlight::highlight(language, lines)
-                                            .unwrap_or_default();
-                                        cache.insert(key, value);
-                                    }
-                                    cache.get(&key).cloned().unwrap_or_default()
-                                };
-                                job = build_code_job(&code_text, &spans, &format, palette);
+                    let wrap_width = ui
+                        .available_width()
+                        .min(frame_inner_w)
+                        .max(MIN_CODE_WRAP_WIDTH);
+                    // A-05 / FR-005: el código también pasa por
+                    // `append_text_with_search`, igual que el resto del
+                    // documento; `code_text` es idéntico a
+                    // `Block::searchable_text`, así que los contadores
+                    // de ocurrencia cuadran exactamente.
+                    let query_lower = active_query.trim().to_lowercase();
+                    let mut job = LayoutJob::default();
+                    let format = TextFormat {
+                        font_id: FontId::new(13.0 * zoom, FontFamily::Monospace),
+                        color: palette.fg,
+                        ..Default::default()
+                    };
+                    if !query_lower.is_empty() {
+                        // V-04: el color de búsqueda tiene prioridad
+                        // sobre el color de token.
+                        append_text_with_search(
+                            &mut job,
+                            &code_text,
+                            &format,
+                            false,
+                            &query_lower,
+                            active_occurrence,
+                            match_counter,
+                            palette,
+                        );
+                    } else {
+                        let key = (doc_generation, block_idx);
+                        let spans = {
+                            let mut cache = highlight_cache.borrow_mut();
+                            if !cache.contains_key(&key) {
+                                if cache.len() >= MAX_HIGHLIGHT_CACHE {
+                                    cache.clear();
+                                }
+                                let value = crate::highlight::highlight(language, lines)
+                                    .unwrap_or_default();
+                                cache.insert(key, value);
                             }
-                            ui.add(egui::Label::new(job).extend());
-                        });
+                            cache.get(&key).cloned().unwrap_or_default()
+                        };
+                        job = build_code_job(&code_text, &spans, &format, palette);
+                    }
+                    job.wrap.max_width = wrap_width;
+                    job.wrap.break_anywhere = false;
+                    let galley = ui.fonts(|f| f.layout_job(job));
+                    ui.add(egui::Label::new(galley));
                 });
         })
         .response
@@ -171,6 +197,7 @@ pub(super) fn build_code_job(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::viewer::collect_missing_chars;
 
     #[test]
     fn test_code_block_composites_simplify_without_search() {
@@ -217,5 +244,242 @@ mod tests {
             token_color(crate::highlight::TokenKind::String, &palette)
         );
         fonts::clear_copy_registry();
+    }
+
+    #[test]
+    fn test_multiline_code_block_preserves_newlines_and_blank_lines_when_missing_has_newline() {
+        // A-69 / FR-001 / FR-003: incluso si `MISSING` contuviese `'\n'`, el
+        // bloque de código conserva todos sus saltos de línea, líneas en blanco
+        // internas y alineación de spans de resaltado.
+        fonts::clear_copy_registry();
+        let mut missing = std::collections::HashSet::new();
+        missing.insert('\n');
+        fonts::set_missing_chars(missing);
+
+        let palette = ThemePalette::dark();
+        let fmt = TextFormat::default();
+        let code = "echo 1\n\necho 2";
+        let spans = [
+            crate::highlight::Span {
+                start: 0,
+                end: 4,
+                kind: crate::highlight::TokenKind::Keyword,
+            },
+            crate::highlight::Span {
+                start: 8,
+                end: 12,
+                kind: crate::highlight::TokenKind::Keyword,
+            },
+        ];
+        let job = build_code_job(code, &spans, &fmt, &palette);
+        assert_eq!(job_text(&job), "echo 1\n\necho 2");
+        assert!(!job.text.contains(fonts::REPLACEMENT_CHAR));
+        assert_eq!(job.text.matches('\n').count(), 2);
+        assert_eq!(job.sections.len(), 4, "keyword + plano + keyword + plano");
+        assert_eq!(&job.text[job.sections[2].byte_range.clone()], "echo");
+        assert_eq!(
+            job.sections[2].format.color,
+            token_color(crate::highlight::TokenKind::Keyword, &palette)
+        );
+        fonts::set_missing_chars(std::collections::HashSet::new());
+        fonts::clear_copy_registry();
+    }
+
+    #[test]
+    fn test_collect_missing_chars_ignores_newline_and_covers_example_file_chars() {
+        // A-69 / FR-001: un documento multilínea con caracteres de caja, flechas,
+        // tildes y emojis comunes no debe marcar `'\n'` ni ningún otro carácter
+        // disponible en las fuentes incluidas.
+        let ctx = egui::Context::default();
+        register_bold_font(&ctx);
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                ui.label("init");
+            });
+        });
+        let sample = "<proyecto>/ ← repo público (código)\n├── .gitignore → ✅ ❌ 🔗\n";
+        let unique: std::collections::HashSet<char> = sample.chars().collect();
+        let missing = collect_missing_chars(&ctx, unique);
+        assert!(
+            missing.is_empty(),
+            "no debería haber caracteres faltantes ni '\\n': {missing:?}"
+        );
+    }
+
+    #[test]
+    fn test_display_language_label_extracts_first_token_or_none() {
+        // FR-007 / Q3 Opción A: primer token no vacío del info string; None si vacío.
+        assert_eq!(
+            display_language_label("bash title=\"install.sh\""),
+            Some("bash")
+        );
+        assert_eq!(display_language_label("text"), Some("text"));
+        assert_eq!(display_language_label("   rust   ignore  "), Some("rust"));
+        assert_eq!(display_language_label(""), None);
+        assert_eq!(display_language_label("   \t "), None);
+    }
+
+    #[test]
+    fn test_render_code_block_soft_wraps_long_lines_without_horizontal_overflow() {
+        // FR-005 / FR-006 / SC-002: líneas largas (120 car. y token continuo de 200 car.)
+        // se ajustan al ancho disponible en 980×700, 700×600 y 650×450 (zoom 1.0 y 1.25).
+        let long_sentence = "Mantén el tono y la longitud del resto del fichero, en español y sin comentarios de más. Enseñármelo antes de guardarlo.".to_string();
+        let long_token = "a".repeat(200);
+        let lines = vec![long_sentence.clone(), long_token.clone()];
+        let expected_copy = format!("{long_sentence}\n{long_token}");
+
+        let palette = ThemePalette::dark();
+        for (w, h, zoom) in [
+            (980.0_f32, 700.0_f32, 1.0_f32),
+            (980.0, 700.0, 1.25),
+            (700.0, 600.0, 1.0),
+            (650.0, 450.0, 1.0),
+            (650.0, 450.0, 1.25),
+        ] {
+            let ctx = egui::Context::default();
+            register_bold_font(&ctx);
+            let _ = ctx.run(egui::RawInput::default(), |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    ui.label("init");
+                });
+            });
+
+            let cache: HighlightCache = RefCell::new(HashMap::new());
+            let mut match_counter = 0usize;
+            let mut copied = false;
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(w, h))),
+                ..Default::default()
+            };
+            let output = ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    egui::Frame::NONE
+                        .inner_margin(Margin::symmetric(24, 18))
+                        .show(ui, |ui| {
+                            let _ = render_code_block(
+                                ui,
+                                "text",
+                                &lines,
+                                zoom,
+                                &palette,
+                                "",
+                                None,
+                                &mut match_counter,
+                                &mut copied,
+                                &cache,
+                                1,
+                                0,
+                            );
+                        });
+                });
+            });
+
+            let mut found_code_body = false;
+            for clipped in &output.shapes {
+                if let egui::Shape::Text(ts) = &clipped.shape {
+                    if ts.galley.job.text.contains(&long_sentence) {
+                        found_code_body = true;
+                        assert!(!ts.galley.elided, "no debe elidirse en {w}x{h} zoom {zoom}");
+                        assert!(
+                            ts.galley.rows.len() > 2,
+                            "las líneas largas deben envolverse en varias filas en {w}x{h} zoom {zoom}, rows={}",
+                            ts.galley.rows.len()
+                        );
+                        let right_edge = ts.pos.x + ts.galley.size().x;
+                        assert!(
+                            right_edge <= clipped.clip_rect.max.x + 1.0,
+                            "desbordamiento derecho en {w}x{h} zoom {zoom}: right={right_edge:.1} > clip_max={:.1}",
+                            clipped.clip_rect.max.x
+                        );
+                        assert_eq!(
+                            ts.galley.job.text, expected_copy,
+                            "el texto subyacente conserva las líneas originales sin saltos añadidos"
+                        );
+                    }
+                }
+            }
+            assert!(
+                found_code_body,
+                "debió renderizarse el cuerpo del bloque en {w}x{h}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_render_code_block_header_omits_empty_language_and_handles_long_info_string() {
+        // FR-007 / Q3 Opción A: cerca sin lenguaje no muestra "código"; info string
+        // largo muestra solo el primer token sin desbordar la cabecera en 650×450.
+        let palette = ThemePalette::light();
+        for (lang, expect_absent, expect_present) in [
+            ("", Some("código"), None),
+            (
+                "bash title=\"una_descripcion_larguisima_que_no_debe_desbordar_el_marco\"",
+                None,
+                Some("bash"),
+            ),
+        ] {
+            let ctx = egui::Context::default();
+            register_bold_font(&ctx);
+            let _ = ctx.run(egui::RawInput::default(), |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    ui.label("init");
+                });
+            });
+            let cache: HighlightCache = RefCell::new(HashMap::new());
+            let mut match_counter = 0usize;
+            let mut copied = false;
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(650.0, 450.0))),
+                ..Default::default()
+            };
+            let lines = vec!["echo ok".to_string()];
+            let output = ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    egui::Frame::NONE
+                        .inner_margin(Margin::symmetric(24, 18))
+                        .show(ui, |ui| {
+                            let _ = render_code_block(
+                                ui,
+                                lang,
+                                &lines,
+                                1.25,
+                                &palette,
+                                "",
+                                None,
+                                &mut match_counter,
+                                &mut copied,
+                                &cache,
+                                1,
+                                0,
+                            );
+                        });
+                });
+            });
+
+            let texts: Vec<&str> = output
+                .shapes
+                .iter()
+                .filter_map(|c| match &c.shape {
+                    egui::Shape::Text(ts) => Some(ts.galley.job.text.as_str()),
+                    _ => None,
+                })
+                .collect();
+            if let Some(absent) = expect_absent {
+                assert!(
+                    !texts.contains(&absent),
+                    "no debe mostrarse {absent:?} cuando language está vacío: {texts:?}"
+                );
+            }
+            if let Some(present) = expect_present {
+                assert!(
+                    texts.contains(&present),
+                    "debe mostrarse {present:?} en la cabecera: {texts:?}"
+                );
+            }
+            assert!(
+                texts.contains(&"Copiar"),
+                "el botón Copiar debe seguir visible"
+            );
+        }
     }
 }

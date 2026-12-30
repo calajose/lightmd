@@ -121,6 +121,12 @@ pub fn collect_links(blocks: &[Block]) -> Vec<String> {
                 inline(nodes, &mut out);
             }
             Block::Quote { blocks } => out.extend(collect_links(blocks)),
+            Block::Callout { title, blocks, .. } => {
+                if let Some(nodes) = title {
+                    inline(nodes, &mut out);
+                }
+                out.extend(collect_links(blocks));
+            }
             Block::List { items, .. } => {
                 for item in items {
                     out.extend(collect_links(&item.blocks));
