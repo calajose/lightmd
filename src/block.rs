@@ -99,17 +99,38 @@ fn collect_definitions(markdown: &str) -> Definitions {
     let mut i = crate::frontmatter::parse_frontmatter(&lines)
         .map(|(_, _, consumed)| consumed)
         .unwrap_or(0);
+    let mut in_paragraph = false;
     while i < lines.len() {
-        let stripped = strip_container_prefixes(lines[i]);
-
-        if let Some((id, target, title)) = parse_link_definition(stripped) {
+        // Las definiciones dentro de bloques de código cercados no existen.
+        if let Some((marker, open_len, _)) = parse_fence_open(lines[i]) {
+            let mut j = i + 1;
+            while j < lines.len() {
+                if is_fence_close(lines[j], marker, open_len) {
+                    j += 1;
+                    break;
+                }
+                j += 1;
+            }
+            in_paragraph = false;
+            i = j;
+            continue;
+        }
+        if let Some((id, target, title, consumed)) = parse_link_definition_at(&lines, i) {
+            // Una definición no puede interrumpir un párrafo (CommonMark §4.7;
+            // ejemplo 213): si venimos de un párrafo, esta línea es texto suyo.
+            if in_paragraph {
+                in_paragraph = !lines[i].trim().is_empty();
+                i += 1;
+                continue;
+            }
             let key = normalize_reference_id(&id);
             if link_refs.contains_key(&key) {
                 warnings.push(ParseWarning::DuplicateDefinition { id: key });
             } else if link_refs.len() < MAX_LINK_REFS {
                 link_refs.insert(key, LinkRef { target, title });
             }
-            i += 1;
+            in_paragraph = false;
+            i += consumed;
             continue;
         }
 
@@ -122,10 +143,18 @@ fn collect_definitions(markdown: &str) -> Definitions {
             } else {
                 warnings.push(ParseWarning::DuplicateDefinition { id: key });
             }
+            in_paragraph = false;
             i += consumed;
             continue;
         }
 
+        // Seguimos en párrafo si la línea no está en blanco ni abre un bloque.
+        let line = lines[i];
+        if line.trim().is_empty() {
+            in_paragraph = false;
+        } else {
+            in_paragraph = !is_block_start(line) && parse_link_definition_at(&lines, i).is_none();
+        }
         i += 1;
     }
 
@@ -180,56 +209,242 @@ fn strip_list_marker(t: &str) -> Option<&str> {
     None
 }
 
-/// `[id]: destino "título"` (una sola línea).
-fn parse_link_definition(s: &str) -> Option<(String, String, Option<String>)> {
-    let s = s.trim_start();
-    if !s.starts_with('[') {
+/// Definición de referencia `[id]: destino "título"` con destino y título en
+/// líneas siguientes (CommonMark §4.7; FR-006 / A-77). Devuelve
+/// `(id, destino, título, líneas consumidas)` o `None` si no hay definición.
+///
+/// Reglas verificadas contra la suite CommonMark 0.31.2:
+/// - la etiqueta puede contener un salto de línea (`[\nfoo\n]: /url`);
+/// - el destino puede ir en la línea siguiente a `[id]:`;
+/// - el título puede ir en la línea siguiente al destino y ocupar varias
+///   líneas, pero nunca cruzar una línea en blanco;
+/// - texto residual que no sea un título válido invalida la definición entera
+///   (queda como texto normal, ejemplo 209 de la suite);
+/// - el destino puede estar vacío entre ángulos (`[foo]: <>`, ejemplo 200).
+fn parse_link_definition_at(
+    lines: &[&str],
+    i: usize,
+) -> Option<(String, String, Option<String>, usize)> {
+    let (_, indent_cols) = indent_columns(lines[i]);
+    if indent_cols > 3 {
         return None;
     }
-    let close = find_unescaped_char(s, 1, ']')?;
-    let id = &s[1..close];
-    if id.is_empty() || id.starts_with('^') || id.contains('[') {
+    let first = strip_container_prefixes(lines[i]);
+    let first = first.trim_start();
+    if !first.starts_with('[') {
         return None;
     }
-    let rest = s[close + 1..].strip_prefix(':')?;
-    let (target, title) = parse_definition_dest(rest.trim_start())?;
-    if target.is_empty() {
-        return None;
-    }
-    Some((id.to_string(), target, title))
-}
-
-fn parse_definition_dest(rest: &str) -> Option<(String, Option<String>)> {
-    if rest.is_empty() {
-        return None;
-    }
-    let (target, mut tail) = if let Some(inner) = rest.strip_prefix('<') {
-        let close = inner.find('>')?;
-        (unescape_ascii_punct(&inner[..close]), &inner[close + 1..])
-    } else {
-        let end = rest.find(|c: char| c.is_whitespace()).unwrap_or(rest.len());
-        if end == 0 {
+    // Acumular la etiqueta hasta el `]` sin escapar (puede ocupar varias
+    // líneas, pero no cruzar una línea en blanco).
+    let mut label_buf = String::new();
+    let mut j = i;
+    let close;
+    loop {
+        if j >= lines.len() || j - i > 3 {
             return None;
         }
-        (unescape_ascii_punct(&rest[..end]), &rest[end..])
+        let piece: String = if j == i {
+            first.to_string()
+        } else {
+            if lines[j].trim().is_empty() {
+                return None;
+            }
+            lines[j].to_string()
+        };
+        if !label_buf.is_empty() {
+            label_buf.push('\n');
+        }
+        label_buf.push_str(&piece);
+        if let Some(pos) = find_unescaped_char(&label_buf, 1, ']') {
+            close = pos;
+            break;
+        }
+        j += 1;
+    }
+    let id = label_buf[1..close].to_string();
+    // CommonMark §4.7: la etiqueta necesita al menos un carácter que no sea
+    // espacio, tabulador o salto; los corchetes escapados son válidos dentro
+    // (ejemplos 194 y 549 de la suite).
+    if id.trim().is_empty() || id.starts_with('^') || contains_unescaped_open_bracket(&id) {
+        return None;
+    }
+    let after_bracket = &label_buf[close + 1..];
+    let rest = after_bracket.strip_prefix(':')?;
+    let mut consumed = j - i + 1;
+    let mut tail = rest.trim_start().to_string();
+
+    // Destino: en la misma línea o en la siguiente.
+    let target: String;
+    let mut dest_line_extra: Option<&str> = None;
+    if tail.is_empty() {
+        // El destino debe estar en la línea siguiente (y no puede estar vacía).
+        let k = j + 1;
+        if k >= lines.len() {
+            return None;
+        }
+        if lines[k].trim().is_empty() {
+            return None;
+        }
+        let stripped = strip_container_prefixes(lines[k]);
+        let stripped = stripped.trim_start();
+        let (t, rest_after) = parse_destination(stripped)?;
+        target = t;
+        dest_line_extra = Some(rest_after);
+        consumed += 1;
+    } else {
+        let (t, rest_after) = parse_destination(&tail)?;
+        target = t;
+        tail = rest_after.to_string();
+    }
+
+    // Título: en la línea del destino o en las siguientes (sin cruzar líneas
+    // en blanco).
+    // Título: en la línea del destino (crudo, sin parsear) o en las
+    // siguientes (ya consumido y parseado por `consume_title`).
+    let inline_tail = dest_line_extra.unwrap_or(&tail);
+    let title: Option<String> = if inline_tail.trim().is_empty() {
+        // ¿Título en la línea siguiente?
+        let k = if dest_line_extra.is_some() {
+            j + 2
+        } else {
+            j + 1
+        };
+        if k < lines.len() && !lines[k].trim().is_empty() {
+            let stripped = strip_container_prefixes(lines[k]);
+            let stripped = stripped.trim();
+            if is_title_start(stripped) {
+                let (title_text, extra_lines) = consume_title(lines, k, stripped)?;
+                consumed += extra_lines;
+                if title_text.is_empty() {
+                    None
+                } else {
+                    Some(title_text)
+                }
+            } else {
+                None
+            }
+        } else {
+            None
+        }
+    } else {
+        let t = inline_tail.trim();
+        if t.is_empty() {
+            None
+        } else {
+            match parse_title_strict(t) {
+                Some(title) => Some(title),
+                // Texto residual que no es un título válido → no es definición.
+                None => return None,
+            }
+        }
     };
 
-    tail = tail.trim_start();
-    let title = if tail.is_empty() {
-        None
-    } else {
-        let quote = tail.chars().next()?;
-        let (open, close) = match quote {
-            '"' => ('"', '"'),
-            '\'' => ('\'', '\''),
-            '(' => ('(', ')'),
-            _ => return Some((target, None)),
-        };
-        let body = &tail[open.len_utf8()..];
-        let end = body.find(close)?;
-        Some(unescape_ascii_punct(&body[..end]))
+    Some((id, target, title, consumed))
+}
+
+/// Parsea el destino al principio de `s` y devuelve `(destino, resto)`.
+fn parse_destination(s: &str) -> Option<(String, &str)> {
+    if s.is_empty() {
+        return None;
+    }
+    if let Some(inner) = s.strip_prefix('<') {
+        let close = inner.find('>')?;
+        let raw = &inner[..close];
+        if raw.contains('<') || raw.contains('\n') {
+            return None;
+        }
+        // El destino vacío `<>` es válido (CommonMark, ejemplo 200).
+        return Some((
+            unescape_ascii_punct(&crate::inline::decode_entities(raw)),
+            &inner[close + 1..],
+        ));
+    }
+    let end = s.find(|c: char| c.is_whitespace()).unwrap_or(s.len());
+    if end == 0 {
+        return None;
+    }
+    Some((
+        unescape_ascii_punct(&crate::inline::decode_entities(&s[..end])),
+        &s[end..],
+    ))
+}
+
+fn is_title_start(s: &str) -> bool {
+    matches!(s.chars().next(), Some('"') | Some('\'') | Some('('))
+}
+
+/// Consume un título que empieza en la línea `k` y puede ocupar varias líneas
+/// (sin cruzar líneas en blanco). Devuelve `(texto_del_título, líneas extra)`.
+fn consume_title(lines: &[&str], k: usize, first: &str) -> Option<(String, usize)> {
+    let quote = first.chars().next()?;
+    let close_ch = match quote {
+        '"' => '"',
+        '\'' => '\'',
+        '(' => ')',
+        _ => return None,
     };
-    Some((target, title))
+    let mut buf = first[1..].to_string();
+    let mut extra = 1usize;
+    let mut cur = k;
+    loop {
+        if let Some(pos) = find_title_close(&buf, close_ch) {
+            let title = unescape_ascii_punct(&crate::inline::decode_entities(&buf[..pos]));
+            let tail = buf[pos + close_ch.len_utf8()..].trim();
+            if !tail.is_empty() {
+                return None; // texto residual → título inválido
+            }
+            return Some((title, extra));
+        }
+        cur += 1;
+        if cur >= lines.len() || lines[cur].trim().is_empty() {
+            return None;
+        }
+        buf.push('\n');
+        buf.push_str(strip_container_prefixes(lines[cur]).trim());
+        extra += 1;
+        if extra > 8 {
+            return None;
+        }
+    }
+}
+
+fn find_title_close(s: &str, close: char) -> Option<usize> {
+    let mut escaped = false;
+    for (off, ch) in s.char_indices() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        if ch == '\\' {
+            escaped = true;
+            continue;
+        }
+        if ch == close {
+            return Some(off);
+        }
+    }
+    None
+}
+
+/// Parsea un título contenido en una sola cadena completa (sin saltos de línea
+/// pendientes). Devuelve `None` si sobra texto que no es un título válido.
+fn parse_title_strict(s: &str) -> Option<String> {
+    let quote = s.chars().next()?;
+    let close_ch = match quote {
+        '"' => '"',
+        '\'' => '\'',
+        '(' => ')',
+        _ => return None,
+    };
+    let body = &s[quote.len_utf8()..];
+    let pos = find_title_close(body, close_ch)?;
+    let tail = body[pos + close_ch.len_utf8()..].trim();
+    if !tail.is_empty() {
+        return None;
+    }
+    Some(unescape_ascii_punct(&crate::inline::decode_entities(
+        &body[..pos],
+    )))
 }
 
 /// `[^id]: contenido` más sus líneas de continuación.
@@ -267,6 +482,11 @@ fn parse_footnote_definition(lines: &[&str], i: usize) -> Option<(String, Vec<St
         }
     }
     Some((id.to_string(), content, j - i))
+}
+
+/// ¿Contiene la cadena un `[` sin escapar?
+fn contains_unescaped_open_bracket(s: &str) -> bool {
+    find_unescaped_char(s, 0, '[').is_some()
 }
 
 fn find_unescaped_char(s: &str, from: usize, needle: char) -> Option<usize> {
@@ -332,10 +552,11 @@ fn parse_blocks(
             continue;
         }
 
-        // Definiciones: se omiten (ya recolectadas).
-        let stripped = strip_container_prefixes(line);
-        if parse_link_definition(stripped).is_some() {
-            i += 1;
+        // Definiciones: se omiten (ya recolectadas); el consumo de líneas
+        // es simétrico al de `collect_definitions` (FR-006 / A-77).
+        let line_refs: Vec<&str> = lines.iter().map(String::as_str).collect();
+        if let Some((_, _, _, consumed)) = parse_link_definition_at(&line_refs, i) {
+            i += consumed;
             continue;
         }
         if let Some((_, _, consumed)) = parse_footnote_definition(&line_refs, i) {
@@ -446,6 +667,29 @@ fn is_block_start(line: &str) -> bool {
         || is_html_block_start(line)
 }
 
+/// ¿Puede la línea interrumpir un párrafo? (CommonMark §5.1.) El código
+/// indentado y los bloques con sangría ≥ 4 columnas no interrumpen; las listas
+/// ordenadas sólo interrumpen si empiezan en 1 (ejemplos 236–238 y 304 de la
+/// suite).
+fn can_interrupt_paragraph(line: &str) -> bool {
+    let (_, cols) = indent_columns(line);
+    if cols >= 4 {
+        return false;
+    }
+    if let Some(marker) = parse_list_marker(line) {
+        // Un elemento de lista VACÍO no puede interrumpir un párrafo
+        // (CommonMark §5.1; ejemplos 285 y 367 de la suite).
+        if line[marker.content_byte.min(line.len())..]
+            .trim()
+            .is_empty()
+        {
+            return false;
+        }
+        return !marker.ordered || marker.start == 1;
+    }
+    is_block_start(line)
+}
+
 fn consume_paragraph(
     lines: &[String],
     start: usize,
@@ -471,7 +715,7 @@ fn consume_paragraph(
                     j + 1,
                 );
             }
-            if is_block_start(line) {
+            if can_interrupt_paragraph(line) {
                 break;
             }
         }
@@ -488,25 +732,53 @@ fn consume_paragraph(
 }
 
 fn join_paragraph_lines(lines: &[String], soft_break_newline: bool) -> String {
+    // Dentro de las citas se conserva el comportamiento histórico: los saltos
+    // blandos se representan como `\n` en el texto (regresión protegida).
+    if soft_break_newline {
+        let mut out = String::new();
+        for (idx, line) in lines.iter().enumerate() {
+            if idx > 0 {
+                out.push('\n');
+            }
+            let trimmed_end = line.trim_end();
+            let mut content = trimmed_end.trim_start().to_string();
+            let hard_spaces = line.len() - trimmed_end.len() >= 2;
+            let is_last_line = idx + 1 == lines.len();
+            let hard_backslash =
+                !is_last_line && content.ends_with('\\') && !content.ends_with("\\\\");
+            if hard_backslash {
+                content.pop();
+            }
+            out.push_str(content.trim_end());
+            let _ = (hard_spaces, hard_backslash);
+        }
+        return out.trim_end().to_string();
+    }
+    // Párrafos normales: las líneas se unen con `\r` interno, que el parser
+    // inline convierte en salto duro (2+ espacios previos, que se consumen) o
+    // blando (un espacio), SIN tocar los espacios finales de cada línea —los
+    // code spans que abarcan varias líneas deben conservarlos (CommonMark §6.1,
+    // ejemplos 335–337 y 640–641 de la suite). Una `\` final que no está en la
+    // última línea produce un salto duro directo en forma de `\n` (CommonMark
+    // §6.7, ejemplos 644 y 646).
     let mut out = String::new();
-    let mut prev_hard = false;
+    let mut prev_hard_backslash = false;
     for (idx, line) in lines.iter().enumerate() {
         if idx > 0 {
-            if prev_hard || soft_break_newline {
+            if prev_hard_backslash {
                 out.push('\n');
             } else {
-                out.push(' ');
+                out.push('\r');
             }
         }
-        let trimmed_end = line.trim_end();
-        let mut content = trimmed_end.trim_start().to_string();
-        let hard_spaces = line.len() - trimmed_end.len() >= 2;
-        let hard_backslash = content.ends_with('\\') && !content.ends_with("\\\\");
+        let mut content = line.trim_start().to_string();
+        let is_last_line = idx + 1 == lines.len();
+        let hard_backslash = !is_last_line && content.ends_with('\\') && !content.ends_with("\\\\");
         if hard_backslash {
             content.pop();
         }
-        out.push_str(content.trim_end());
-        prev_hard = hard_spaces || hard_backslash;
+        out.push_str(&content);
+        prev_hard_backslash = hard_backslash;
     }
     out.trim_end().to_string()
 }
@@ -535,7 +807,14 @@ fn parse_fence_open_indent(line: &str) -> Option<(char, usize, String, usize)> {
     if marker == '`' && info_raw.contains('`') {
         return None;
     }
-    let language = info_raw.split_whitespace().next().unwrap_or("").to_string();
+    // CommonMark §4.5: la cadena de información decodifica entidades HTML
+    // (ejemplo 34 de la suite: ``` f&ouml;&ouml; → lenguaje `föö`).
+    let info_decoded = unescape_ascii_punct(&crate::inline::decode_entities(info_raw));
+    let language = info_decoded
+        .split_whitespace()
+        .next()
+        .unwrap_or("")
+        .to_string();
     Some((marker, len, language, cols))
 }
 
@@ -750,11 +1029,55 @@ fn parse_atx_content(line: &str) -> String {
     let (off, _) = indent_columns(line);
     let rest = &line[off..];
     let hashes = rest.chars().take_while(|&c| c == '#').count();
-    rest[hashes..]
-        .trim()
-        .trim_end_matches('#')
-        .trim_end()
-        .to_string()
+    let content = rest[hashes..].trim();
+    // CommonMark §4.2: la secuencia de cierre de `#` debe ir precedida de
+    // espacios o tabuladores y sin escapar (ejemplos 75 y 76 de la suite).
+    let trimmed = strip_closing_atx_hashes(content);
+    trimmed.trim_end().to_string()
+}
+
+/// Retira la secuencia de cierre `###` de un encabezado ATX sólo si va
+/// precedida de espacio y sus `#` no están escapados.
+fn strip_closing_atx_hashes(content: &str) -> String {
+    let bytes = content.as_bytes();
+    let mut end = bytes.len();
+    // Recortar espacios finales para localizar la secuencia de cierre.
+    while end > 0 && (bytes[end - 1] == b' ' || bytes[end - 1] == b'\t') {
+        end -= 1;
+    }
+    let hashes_end = end;
+    while end > 0 && bytes[end - 1] == b'#' {
+        // Un `#` escapado (`\#`) cuenta como texto, no como cierre.
+        let escaped = end >= 2 && bytes[end - 2] == b'\\' && !is_escaped_parity(content, end - 2);
+        if escaped {
+            break;
+        }
+        end -= 1;
+    }
+    let hashes_start = end;
+    if hashes_start == hashes_end {
+        // Sin secuencia de cierre.
+        return content.to_string();
+    }
+    // Debe ir precedida de espacio o tabulador (o ser todo el contenido).
+    let preceded_by_space =
+        hashes_start == 0 || bytes[hashes_start - 1] == b' ' || bytes[hashes_start - 1] == b'\t';
+    if !preceded_by_space {
+        return content.to_string();
+    }
+    content[..hashes_start].to_string()
+}
+
+/// ¿El byte en `idx` está escapado por un número impar de barras previas?
+fn is_escaped_parity(s: &str, idx: usize) -> bool {
+    let bytes = s.as_bytes();
+    let mut backslashes = 0usize;
+    let mut k = idx;
+    while k > 0 && bytes[k - 1] == b'\\' {
+        backslashes += 1;
+        k -= 1;
+    }
+    backslashes % 2 == 1
 }
 
 fn is_quote_line(line: &str) -> bool {
@@ -803,8 +1126,13 @@ fn consume_quote(lines: &[String], start: usize) -> (Vec<String>, usize) {
             j += 1;
             continue;
         }
-        // Continuación perezosa: línea no vacía que no inicia otro bloque.
-        if !line.trim().is_empty() && !is_block_start(line) {
+        // Continuación perezosa (CommonMark §5.1): sólo continúa un PÁRRAFO
+        // —nunca un bloque de código— y nunca tras una línea en blanco de la
+        // cita (ejemplos 236, 238 y 249 de la suite).
+        let prev_is_paragraphish = content
+            .last()
+            .is_some_and(|l| !l.trim().is_empty() && indent_columns(l).1 < 4 && !is_block_start(l));
+        if !line.trim().is_empty() && prev_is_paragraphish && !can_interrupt_paragraph(line) {
             pending_blank_start = None;
             content.push(line.clone());
             j += 1;
@@ -836,6 +1164,9 @@ struct ListMarker {
     start: u64,
     content_col: usize,
     content_byte: usize,
+    /// Viñeta (`-`, `+`, `*`) o delimitador ordenado (`.`, `)`): un cambio
+    /// abre una lista nueva (CommonMark §5.2, ejemplos 301–302 de la suite).
+    bullet: char,
 }
 
 fn parse_list_marker(line: &str) -> Option<ListMarker> {
@@ -844,7 +1175,10 @@ fn parse_list_marker(line: &str) -> Option<ListMarker> {
 
     for bullet in ['-', '+', '*'] {
         if let Some(after) = rest.strip_prefix(bullet) {
-            if after.starts_with(' ') || after.starts_with('\t') {
+            // CommonMark: la viñeta seguida de espacio, tabulador o fin de línea
+            // abre un elemento (los elementos vacíos son válidos: `-` seguido
+            // de fin de línea, ejemplos 280–284 de la suite).
+            if after.starts_with(' ') || after.starts_with('\t') || after.is_empty() {
                 let spaces = after
                     .chars()
                     .take_while(|c| *c == ' ' || *c == '\t')
@@ -853,8 +1187,9 @@ fn parse_list_marker(line: &str) -> Option<ListMarker> {
                     indent: cols,
                     ordered: false,
                     start: 1,
-                    content_col: cols + 1 + spaces,
-                    content_byte: byte_off + 1 + spaces,
+                    content_col: cols + 1 + spaces.max(1),
+                    content_byte: (byte_off + 1 + spaces).min(line.len()),
+                    bullet,
                 });
             }
         }
@@ -863,20 +1198,23 @@ fn parse_list_marker(line: &str) -> Option<ListMarker> {
     let digit_len = rest.chars().take_while(|c| c.is_ascii_digit()).count();
     if (1..=9).contains(&digit_len) {
         let after = &rest[digit_len..];
-        if let Some(after) = after.strip_prefix('.').or_else(|| after.strip_prefix(')')) {
-            if after.starts_with(' ') || after.starts_with('\t') {
-                let spaces = after
-                    .chars()
-                    .take_while(|c| *c == ' ' || *c == '\t')
-                    .count();
-                let start = rest[..digit_len].parse().unwrap_or(1);
-                return Some(ListMarker {
-                    indent: cols,
-                    ordered: true,
-                    start,
-                    content_col: cols + digit_len + 1 + spaces,
-                    content_byte: byte_off + digit_len + 1 + spaces,
-                });
+        for delim in ['.', ')'] {
+            if let Some(after) = after.strip_prefix(delim) {
+                if after.starts_with(' ') || after.starts_with('\t') || after.is_empty() {
+                    let spaces = after
+                        .chars()
+                        .take_while(|c| *c == ' ' || *c == '\t')
+                        .count();
+                    let start = rest[..digit_len].parse().unwrap_or(1);
+                    return Some(ListMarker {
+                        indent: cols,
+                        ordered: true,
+                        start,
+                        content_col: cols + digit_len + 1 + spaces.max(1),
+                        content_byte: (byte_off + digit_len + 1 + spaces).min(line.len()),
+                        bullet: delim,
+                    });
+                }
             }
         }
     }
@@ -893,12 +1231,15 @@ fn parse_list(
     let first = parse_list_marker(&lines[start]).expect("marcador de lista");
     let ordered = first.ordered;
     let list_start = first.start;
+    let first_bullet = first.bullet;
     let mut items: Vec<ListItem> = Vec::new();
     let mut tight = true;
     let mut j = start;
 
     while let Some(marker) = parse_list_marker(&lines[j]) {
-        if marker.ordered != ordered {
+        // CommonMark §5.2: cambiar de viñeta (`-`/`+`/`*`) o de delimitador
+        // (`.`/`)`) o de tipo abre una lista nueva (ejemplos 301–302).
+        if marker.ordered != ordered || marker.bullet != first_bullet {
             break;
         }
         let content_col = marker.content_col;
@@ -957,7 +1298,10 @@ fn parse_list(
 
         if j < lines.len() {
             if let Some(next_marker) = parse_list_marker(&lines[j]) {
-                if next_marker.ordered == ordered && next_marker.indent < content_col {
+                if next_marker.ordered == ordered
+                    && next_marker.bullet == first_bullet
+                    && next_marker.indent < content_col
+                {
                     continue;
                 }
             }
@@ -1187,6 +1531,36 @@ fn parse_alignments(sep_line: &str, col_count: usize) -> Vec<ColumnAlign> {
     out
 }
 
+/// ¿Contiene la línea al menos una tubería sin escapar y fuera de *code spans*?
+/// (`A-73`/`FR-001`: las tuberías exteriores son opcionales en GFM.)
+fn has_unescaped_pipe(raw_line: &str) -> bool {
+    let mut chars = raw_line.chars().peekable();
+    let mut code_run: Option<usize> = None;
+    while let Some(ch) = chars.next() {
+        if ch == '\\' {
+            chars.next();
+            continue;
+        }
+        if ch == '`' {
+            let mut run = 1usize;
+            while chars.peek() == Some(&'`') {
+                chars.next();
+                run += 1;
+            }
+            match code_run {
+                None => code_run = Some(run),
+                Some(open) if open == run => code_run = None,
+                _ => {}
+            }
+            continue;
+        }
+        if ch == '|' && code_run.is_none() {
+            return true;
+        }
+    }
+    false
+}
+
 fn parse_table(
     lines: &[String],
     i: usize,
@@ -1199,14 +1573,13 @@ fn parse_table(
     let line = &lines[i];
     let next_line = &lines[i + 1];
 
-    if !line.contains('|') {
+    // FR-001 / A-73: cabecera válida con ≥ 1 tubería sin escapar; las tuberías
+    // exteriores son opcionales (GFM §Tables). Una cabecera que inicia otro
+    // bloque (lista, cita, encabezado, cerca…) nunca abre tabla.
+    if !has_unescaped_pipe(line) || is_block_start(line) {
         return None;
     }
     if !is_table_separator_line(next_line) {
-        return None;
-    }
-    let pipe_count = line.chars().filter(|&c| c == '|').count();
-    if pipe_count < 2 && !line.trim_start().starts_with('|') {
         return None;
     }
 
@@ -1218,12 +1591,19 @@ fn parse_table(
 
     let mut raw_rows: Vec<Vec<String>> = Vec::new();
     let mut j = i + 2;
-    while j < lines.len() && lines[j].contains('|') {
-        if is_table_separator_line(&lines[j]) {
+    // FR-001 / A-73: las filas continúan mientras la línea no esté en blanco
+    // ni inicie otro bloque; una fila sin tubería es una fila de una celda
+    // (GFM, ejemplo 202).
+    while j < lines.len() {
+        let row_line = &lines[j];
+        if row_line.trim().is_empty() || is_block_start(row_line) {
+            break;
+        }
+        if is_table_separator_line(row_line) {
             j += 1;
             continue;
         }
-        let parts = split_table_row(&lines[j]);
+        let parts = split_table_row(row_line);
         if !parts.is_empty() {
             raw_rows.push(parts);
         }
@@ -1265,6 +1645,149 @@ fn parse_table(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_single_pipe_table_without_outer_pipes() {
+        // A-73 / FR-001: cabecera de una tubería sin pipes exteriores (GFM).
+        let blocks = crate::parser::parse_markdown("a | b\n--- | ---\nc | d");
+        assert_eq!(blocks.len(), 1);
+        match &blocks[0] {
+            Block::Table { headers, rows, .. } => {
+                assert_eq!(headers.len(), 2);
+                assert_eq!(crate::parser::inline_visible_text(&headers[0]), "a");
+                assert_eq!(crate::parser::inline_visible_text(&headers[1]), "b");
+                assert_eq!(rows.len(), 1);
+                assert_eq!(crate::parser::inline_visible_text(&rows[0][0]), "c");
+                assert_eq!(crate::parser::inline_visible_text(&rows[0][1]), "d");
+            }
+            other => panic!("Se esperaba Table, llegó {other:?}"),
+        }
+    }
+
+    #[test]
+    fn test_single_pipe_table_with_alignments() {
+        // FR-001: alineaciones sin pipes exteriores.
+        let blocks = crate::parser::parse_markdown("Col1 | Col2\n:--- | ---:\nx | y");
+        match &blocks[0] {
+            Block::Table {
+                headers,
+                alignments,
+                rows,
+            } => {
+                assert_eq!(headers.len(), 2);
+                assert_eq!(alignments, &[ColumnAlign::Left, ColumnAlign::Right]);
+                assert_eq!(rows.len(), 1);
+            }
+            other => panic!("Se esperaba Table, llegó {other:?}"),
+        }
+    }
+
+    #[test]
+    fn test_table_row_without_pipe_continues_as_single_cell() {
+        // A-73 / FR-001: la fila sin tubería continúa la tabla (GFM, ejemplo 202).
+        let blocks = crate::parser::parse_markdown("| a | b |\n|---|---|\nc");
+        assert_eq!(
+            blocks.len(),
+            1,
+            "la fila sin tubería no debe salir como párrafo"
+        );
+        match &blocks[0] {
+            Block::Table { headers, rows, .. } => {
+                assert_eq!(headers.len(), 2);
+                assert_eq!(rows.len(), 1);
+                assert_eq!(crate::parser::inline_visible_text(&rows[0][0]), "c");
+                assert!(rows[0][1].is_empty());
+            }
+            other => panic!("Se esperaba Table, llegó {other:?}"),
+        }
+    }
+
+    #[test]
+    fn test_table_ends_at_blank_line_or_next_block() {
+        // FR-001: la tabla termina en línea en blanco o al iniciar otro bloque.
+        let blocks = crate::parser::parse_markdown("| a |\n|---|\ntexto\n# Titular");
+        assert_eq!(blocks.len(), 2);
+        match &blocks[0] {
+            Block::Table { rows, .. } => {
+                assert_eq!(rows.len(), 1);
+                assert_eq!(crate::parser::inline_visible_text(&rows[0][0]), "texto");
+            }
+            other => panic!("Se esperaba Table, llegó {other:?}"),
+        }
+        assert!(matches!(&blocks[1], Block::Heading { level: 1, .. }));
+
+        let blocks = crate::parser::parse_markdown("| a |\n|---|\n\npárrafo");
+        assert_eq!(blocks.len(), 3);
+        assert!(matches!(&blocks[0], Block::Table { rows, .. } if rows.is_empty()));
+        assert!(matches!(&blocks[1], Block::Blank));
+        assert!(matches!(&blocks[2], Block::Paragraph { .. }));
+    }
+
+    #[test]
+    fn test_table_regressions_are_preserved() {
+        // Regresión protegida: sin separador no hay tabla (A-10)…
+        let blocks = crate::parser::parse_markdown("a | b\nc | d");
+        assert!(matches!(blocks[0], Block::Paragraph { .. }));
+        // …la cabecera sin tubería no abre tabla (Setext intacto)…
+        let blocks = crate::parser::parse_markdown("texto\n---");
+        assert!(matches!(blocks[0], Block::Heading { level: 2, .. }));
+        // …una lista con tubería no se convierte en tabla…
+        let blocks = crate::parser::parse_markdown("- item | x\n--- | ---");
+        assert!(matches!(blocks[0], Block::List { .. }));
+        // …y un encabezado con tubería sigue siendo encabezado.
+        let blocks = crate::parser::parse_markdown("# a | b\n--- | ---");
+        assert!(matches!(blocks[0], Block::Heading { level: 1, .. }));
+    }
+
+    #[test]
+    fn test_multiline_link_definitions() {
+        // FR-006 / A-77 (contracts/parser-and-blocks.md §5): destino y título en
+        // líneas siguientes sin párrafos residuales visibles.
+        let md = "[id]: https://ejemplo.com\n\"Título\"\n\nVer [enlace][id].";
+        let blocks = crate::parser::parse_markdown(md);
+        assert!(
+            !blocks
+                .iter()
+                .any(|b| matches!(b, Block::Paragraph { inline }
+                if crate::parser::inline_visible_text(inline).contains("Título"))),
+            "el título no debe quedar como párrafo suelto: {blocks:?}"
+        );
+        let text = blocks.last().unwrap().searchable_text();
+        assert!(text.contains("enlace"));
+
+        // Destino en la línea siguiente al identificador.
+        let md = "[id]:\nhttps://ejemplo.com\n\nVer [x][id].";
+        let blocks = crate::parser::parse_markdown(md);
+        assert!(!blocks
+            .iter()
+            .any(|b| matches!(b, Block::Paragraph { inline }
+            if crate::parser::inline_visible_text(inline).starts_with("https"))));
+
+        // Una línea en blanco intermedia rompe la definición: el título queda
+        // como texto normal (CommonMark §4.7).
+        let md = "[id]: destino\n\n\"Título\"";
+        let blocks = crate::parser::parse_markdown(md);
+        assert!(blocks
+            .iter()
+            .any(|b| matches!(b, Block::Paragraph { inline }
+            if crate::parser::inline_visible_text(inline).contains("Título"))));
+
+        // Una línea que no es un título íntegro no se consume.
+        let md = "[id]: destino\nno es un titulo";
+        let blocks = crate::parser::parse_markdown(md);
+        assert!(blocks
+            .iter()
+            .any(|b| matches!(b, Block::Paragraph { inline }
+            if crate::parser::inline_visible_text(inline).contains("no es un titulo"))));
+
+        // Título en la misma línea y reglas vigentes: sin cambios.
+        let md = "[id]: destino \"mismo\"\n\n[x][id]";
+        let blocks = crate::parser::parse_markdown(md);
+        assert!(blocks.last().unwrap().searchable_text().contains("x"));
+        let md = "[x][id]\n\n[id]: uno\n[id]: dos";
+        let blocks = crate::parser::parse_markdown(md);
+        assert!(blocks[0].searchable_text().contains("x"));
+    }
 
     #[test]
     fn test_split_table_row_escape_and_code() {

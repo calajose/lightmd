@@ -166,9 +166,9 @@ fn combined_fixture_parses_frontmatter_callouts_quotes_and_code_blocks() {
         "title: Documento de validación de bloques de código y Obsidian"
     );
     assert!(
-        !blocks
-            .iter()
-            .any(|b| matches!(b, Block::Heading { inline, .. } if b.searchable_text().starts_with("title:"))),
+        !blocks.iter().any(
+            |b| matches!(b, Block::Heading { .. } if b.searchable_text().starts_with("title:"))
+        ),
         "el frontmatter no debe convertirse en encabezado H2"
     );
 
@@ -279,9 +279,9 @@ fn user_example_file_if_present_parses_readonly_with_expected_counts() {
     assert!(fm.iter().any(|e| e.key == "title"));
     assert!(fm.iter().any(|e| e.key == "status"));
     assert!(
-        !blocks
-            .iter()
-            .any(|b| matches!(b, Block::Heading { inline, .. } if b.searchable_text().starts_with("title:"))),
+        !blocks.iter().any(
+            |b| matches!(b, Block::Heading { .. } if b.searchable_text().starts_with("title:"))
+        ),
         "el frontmatter del fichero del negocio no debe generar un H2 espurio"
     );
 
@@ -339,5 +339,57 @@ fn user_example_file_if_present_parses_readonly_with_expected_counts() {
     assert_eq!(
         bytes_before, bytes_after,
         "el fichero del usuario no debe modificarse"
+    );
+}
+
+#[test]
+fn readme_declares_1_0_0_reality() {
+    // FR-009 / A-80 Opción A / contracts/conformance-and-release.md §2.4: las
+    // afirmaciones comprobables del README coinciden con el sistema.
+    let readme = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/README.md"))
+        .expect("README.md presente");
+    assert!(
+        readme.contains("v1.0.0"),
+        "la línea de versión apunta a v1.0.0"
+    );
+    assert!(
+        readme.contains("lightmd-x86_64-linux"),
+        "declara el binario Linux publicado"
+    );
+    assert!(
+        readme.contains("lightmd-x86_64-windows.exe"),
+        "declara el binario Windows publicado"
+    );
+    assert!(
+        readme.contains("compilación manual"),
+        "aarch64 como compilación manual"
+    );
+    assert!(
+        readme.contains("Math/LaTeX"),
+        "math declarado como limitación"
+    );
+    assert!(
+        readme.contains("Wikilinks de Obsidian"),
+        "wikilinks en la tabla de sintaxis"
+    );
+    assert!(
+        readme.contains("diff/patch"),
+        "resaltado diff en la tabla de sintaxis"
+    );
+    assert!(
+        readme.contains("commonmark_suite"),
+        "arnés de conformidad documentado"
+    );
+    let changelog = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/CHANGELOG.md"))
+        .expect("CHANGELOG.md presente");
+    assert!(
+        changelog.contains("## [1.0.0]"),
+        "entrada 1.0.0 en el CHANGELOG"
+    );
+    let agents = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/AGENTS.md"))
+        .expect("AGENTS.md presente");
+    assert!(
+        !agents.contains("206 tests"),
+        "el recuento obsoleto de AGENTS.md ya no está"
     );
 }

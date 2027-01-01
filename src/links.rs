@@ -239,6 +239,45 @@ fn classify_local(resolved: &Path, anchor: Option<String>) -> LinkAction {
     LinkAction::OpenLocal(resolved.to_path_buf())
 }
 
+/// ¿Termina el destino en una extensión Markdown conocida? (`FR-003` / `A-75`).
+pub fn has_markdown_extension(target: &str) -> bool {
+    let lower = target.to_ascii_lowercase();
+    lower.ends_with(".md")
+        || lower.ends_with(".markdown")
+        || lower.ends_with(".mdown")
+        || lower.ends_with(".mkd")
+}
+
+/// Construye el destino navegable de un *wikilink* a partir de su contenido
+/// interno (sin `[[`/`]]` y sin alias): separa el ancla `#…`, añade `.md` cuando
+/// falta extensión Markdown y convierte `[[#ancla]]` en un salto interno
+/// (`#ancla`) del documento actual (`FR-003` / `A-75`; contrato §3.2). Función
+/// pura: el resultado pasa por `classify_link` al hacer clic.
+pub fn wikilink_link_target(inner: &str) -> String {
+    let (raw_target, anchor) = match inner.split_once('#') {
+        Some((t, a)) if !a.is_empty() => (t, Some(a)),
+        Some((t, _)) => (t, None),
+        None => (inner, None),
+    };
+    if raw_target.trim().is_empty() {
+        return match anchor {
+            Some(a) => format!("#{a}"),
+            None => String::new(),
+        };
+    }
+    let mut target = raw_target.to_string();
+    // Un destino con esquema (`https://…`) sigue las reglas vigentes de
+    // `classify_link` (FR-003): no se le añade `.md` ni se reinterpreta.
+    if uri_scheme(&target).is_none() && !has_markdown_extension(&target) {
+        target.push_str(".md");
+    }
+    if let Some(a) = anchor {
+        target.push('#');
+        target.push_str(a);
+    }
+    target
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -502,6 +541,61 @@ mod tests {
         assert_eq!(
             classify_link(&target, &base),
             LinkAction::OpenInViewer(md, Some("intro".to_string()))
+        );
+    }
+
+    #[test]
+    fn test_wikilink_target_construction() {
+        // FR-003 / A-75 (contracts/parser-and-blocks.md §3.2): destino navegable.
+        assert_eq!(wikilink_link_target("Otra Nota"), "Otra Nota.md");
+        assert_eq!(wikilink_link_target("Carpeta/Nota"), "Carpeta/Nota.md");
+        assert_eq!(wikilink_link_target("Nota#Sección"), "Nota.md#Sección");
+        assert_eq!(wikilink_link_target("enlace.md"), "enlace.md");
+        assert_eq!(wikilink_link_target("enlace.markdown"), "enlace.markdown");
+        assert_eq!(wikilink_link_target("enlace.MDOWN"), "enlace.MDOWN");
+        assert_eq!(wikilink_link_target("#Ancla"), "#Ancla");
+        assert_eq!(wikilink_link_target("mi%20nota"), "mi%20nota.md");
+        assert_eq!(wikilink_link_target(""), "");
+        assert!(has_markdown_extension("NOTA.MD"));
+        assert!(!has_markdown_extension("nota"));
+        assert!(!has_markdown_extension("nota.txt"));
+    }
+
+    #[test]
+    fn test_wikilink_classify_flow() {
+        // FR-003: destino existente .md → visor; inexistente → NotFound (el
+        // visor lo traduce en aviso de barra de estado sin modal).
+        let base = temp_base("wikilink_classify");
+        std::fs::create_dir_all(&base).unwrap();
+        std::fs::write(base.join("destino.md"), "# Destino\n").unwrap();
+
+        let target = wikilink_link_target("destino");
+        assert_eq!(
+            classify_link(&target, &base),
+            LinkAction::OpenInViewer(base.join("destino.md"), None)
+        );
+        let with_anchor = wikilink_link_target("destino#Sección");
+        assert_eq!(
+            classify_link(&with_anchor, &base),
+            LinkAction::OpenInViewer(base.join("destino.md"), Some("Sección".to_string()))
+        );
+        let missing = wikilink_link_target("no_existe");
+        assert!(matches!(
+            classify_link(&missing, &base),
+            LinkAction::NotFound(_)
+        ));
+        // Un destino con esquema sigue las reglas vigentes (FR-003): `https://x`
+        // abre el navegador como cualquier enlace http, sin añadir `.md`.
+        assert_eq!(wikilink_link_target("https://x"), "https://x");
+        assert!(matches!(
+            classify_link("https://x", &base),
+            LinkAction::OpenExternal(_)
+        ));
+        // Percent-decoding vigente sobre el destino construido (A-58).
+        std::fs::write(base.join("mi nota.md"), "# ok\n").unwrap();
+        assert_eq!(
+            classify_link(&wikilink_link_target("mi%20nota"), &base),
+            LinkAction::OpenInViewer(base.join("mi nota.md"), None)
         );
     }
 }

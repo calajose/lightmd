@@ -56,6 +56,19 @@ pub enum InlineNode {
         number: usize,
     },
     Html(String),
+    /// Enlace interno de Obsidian `[[destino]]` / `[[destino|alias]]`
+    /// (data-model.md §1.1). Guarda la forma cruda: la resolución contra el
+    /// directorio del documento ocurre al hacer clic, en el visor.
+    WikiLink {
+        target: String,
+        anchor: Option<String>,
+        alias: Option<String>,
+    },
+    /// Comentario inline de Obsidian `%%texto%%` (data-model.md §1.2). No se
+    /// dibuja ni se indexa (decisión Q2 del negocio, 2027-01-01).
+    Comment {
+        content: String,
+    },
 }
 
 impl InlineNode {
@@ -78,8 +91,38 @@ impl InlineNode {
             }
             InlineNode::Autolink { label, .. } => label.clone(),
             InlineNode::FootnoteRef { number, .. } => format!("[{number}]"),
+            InlineNode::WikiLink {
+                target,
+                anchor,
+                alias,
+            } => wikilink_visible_text(target, anchor, alias),
+            // Q2 del negocio (2027-01-01): los comentarios no se dibujan ni se
+            // indexan; su texto original permanece en el AST para trazabilidad.
+            InlineNode::Comment { .. } => String::new(),
         }
     }
+}
+
+/// Texto visible de un *wikilink* (`data-model.md` §1.1): el alias si existe y
+/// no está vacío; en caso contrario, el destino crudo tal como se escribió
+/// (incluida el ancla `#…` si la llevaba). Es lo que se dibuja y lo que indexa
+/// `Ctrl+F` (regla `A-08`).
+pub fn wikilink_visible_text(
+    target: &str,
+    anchor: &Option<String>,
+    alias: &Option<String>,
+) -> String {
+    if let Some(alias) = alias {
+        if !alias.is_empty() {
+            return alias.clone();
+        }
+    }
+    let mut raw = target.to_string();
+    if let Some(anchor) = anchor {
+        raw.push('#');
+        raw.push_str(anchor);
+    }
+    raw
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -288,8 +331,14 @@ pub(crate) fn normalize_reference_id(id: &str) -> String {
                 last_space = true;
             }
         } else {
-            for lowered in ch.to_lowercase() {
-                out.push(lowered);
+            // Plegado de caso completo de CommonMark: `ß` y `ẞ` equivalen a
+            // `ss` (ejemplo 540 de la suite: `[ẞ]` resuelve contra `[SS]`).
+            if ch == 'ß' || ch == 'ẞ' {
+                out.push_str("ss");
+            } else {
+                for lowered in ch.to_lowercase() {
+                    out.push(lowered);
+                }
             }
             last_space = false;
         }
@@ -339,6 +388,11 @@ pub fn unescape_ascii_punct(text: &str) -> String {
 }
 
 pub fn is_horizontal_rule(line: &str) -> bool {
+    // CommonMark §4.1: la sangría de una regla horizontal es de 0–3 columnas;
+    // con 4 o más es código indentado (ejemplos 48 y 100 de la suite).
+    if indent_columns(line).1 > 3 {
+        return false;
+    }
     let trimmed = line.trim();
     if trimmed.len() < 3 {
         return false;
@@ -1413,6 +1467,143 @@ mod tests {
             ),
             "la cita normal debe permanecer como Block::Quote"
         );
+    }
+
+    #[test]
+    fn test_entities_are_searchable_decoded() {
+        // FR-002 / A-08: el carácter decodificado es el texto indexado.
+        let blocks = parse_markdown("Camión &aacute;rbol y &ldquo;cita&rdquo;");
+        let text = blocks[0].searchable_text();
+        assert!(text.contains("árbol"));
+        assert!(text.contains("“cita”"));
+        assert!(!text.contains("&aacute;"));
+    }
+
+    #[test]
+    fn test_wikilink_grammar_and_visible_text() {
+        // FR-003 / A-75: gramática y texto visible (data-model.md §1.1).
+        let nodes = parse_inline("Ver [[Otra Nota]] aqui");
+        assert_eq!(
+            nodes,
+            vec![
+                InlineNode::Text("Ver ".into()),
+                InlineNode::WikiLink {
+                    target: "Otra Nota".into(),
+                    anchor: None,
+                    alias: None,
+                },
+                InlineNode::Text(" aqui".into()),
+            ]
+        );
+        assert_eq!(nodes[1].visible_text(), "Otra Nota");
+
+        let nodes = parse_inline("[[Carpeta/Nota|mi alias]]");
+        assert_eq!(
+            nodes,
+            vec![InlineNode::WikiLink {
+                target: "Carpeta/Nota".into(),
+                anchor: None,
+                alias: Some("mi alias".into()),
+            }]
+        );
+        assert_eq!(nodes[0].visible_text(), "mi alias");
+
+        let nodes = parse_inline("[[Nota#Sección]]");
+        assert_eq!(
+            nodes,
+            vec![InlineNode::WikiLink {
+                target: "Nota".into(),
+                anchor: Some("Sección".into()),
+                alias: None,
+            }]
+        );
+        assert_eq!(nodes[0].visible_text(), "Nota#Sección");
+
+        let nodes = parse_inline("[[#Ancla]]");
+        assert_eq!(
+            nodes,
+            vec![InlineNode::WikiLink {
+                target: String::new(),
+                anchor: Some("Ancla".into()),
+                alias: None,
+            }]
+        );
+
+        let nodes = parse_inline("[[a|b|c]]");
+        assert_eq!(
+            nodes,
+            vec![InlineNode::WikiLink {
+                target: "a".into(),
+                anchor: None,
+                alias: Some("b|c".into()),
+            }]
+        );
+        assert_eq!(nodes[0].visible_text(), "b|c");
+
+        // Formas inválidas quedan literales (data-model.md §2.4).
+        assert_eq!(parse_inline("[[]]"), text("[[]]"));
+        assert_eq!(parse_inline("[[ ]]"), text("[[ ]]"));
+        assert_eq!(parse_inline("[[|#x]]"), text("[[|#x]]"));
+
+        // Literal dentro de code span y de etiqueta de enlace.
+        assert_eq!(
+            parse_inline("`[[Nota]]`"),
+            vec![InlineNode::Code("[[Nota]]".into())]
+        );
+        let nodes = parse_inline("[ver [[Nota]]](destino)");
+        match &nodes[0] {
+            InlineNode::Link { children, .. } => {
+                assert!(children
+                    .iter()
+                    .all(|n| !matches!(n, InlineNode::WikiLink { .. })));
+            }
+            other => panic!("Se esperaba Link, llegó {other:?}"),
+        }
+    }
+
+    #[test]
+    fn test_obsidian_comments_hidden() {
+        // FR-004 / A-76: comentarios %%...%% ocultos (gramática; data-model §1.2).
+        let nodes = parse_inline("Texto %%privado%% final");
+        assert_eq!(
+            nodes,
+            vec![
+                InlineNode::Text("Texto".into()),
+                InlineNode::Comment {
+                    content: "privado".into(),
+                },
+                InlineNode::Text(" final".into()),
+            ]
+        );
+        assert_eq!(nodes[1].visible_text(), "");
+        let blocks = parse_markdown("Texto %%privado%% final");
+        assert_eq!(blocks[0].searchable_text(), "Texto final");
+
+        // Sin pareja de cierre → literal (degradación segura).
+        assert_eq!(
+            parse_inline("Sin pareja %% aqui"),
+            text("Sin pareja %% aqui")
+        );
+        // Dentro de code span y bloque de código → literal.
+        assert_eq!(
+            parse_inline("`%%code%%`"),
+            vec![InlineNode::Code("%%code%%".into())]
+        );
+        let blocks = parse_markdown("```\n%%code%%\n```");
+        assert_eq!(blocks[0].searchable_text(), "%%code%%");
+        // Varios comentarios en el mismo párrafo: el texto se lee continuo.
+        let blocks = parse_markdown("uno %%a%% medio %%b%% fin");
+        assert_eq!(blocks[0].searchable_text(), "uno medio fin");
+        // Comentario en título de callout: oculto igualmente.
+        let blocks = parse_markdown("> [!info] Título %%oculto%% visible\n> cuerpo");
+        match &blocks[0] {
+            Block::Callout { title, .. } => {
+                let title_text = crate::parser::inline_visible_text(title.as_deref().unwrap());
+                assert!(title_text.contains("Título"));
+                assert!(!title_text.contains("oculto"));
+            }
+            other => panic!("Se esperaba Callout, llegó {other:?}"),
+        }
     }
 
     // --- utilidades de test ------------------------------------------------

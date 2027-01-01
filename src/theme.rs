@@ -35,6 +35,8 @@ pub struct ThemePalette {
     pub syntax_comment: Color32,
     pub syntax_operator: Color32,
     pub syntax_punctuation: Color32,
+    /// Rojo de líneas eliminadas en bloques `diff`/`patch` (FR-005 / A-78).
+    pub syntax_diff_removed: Color32,
 }
 
 impl ThemePalette {
@@ -72,6 +74,7 @@ impl ThemePalette {
             syntax_comment: Color32::from_rgb(0x8b, 0x94, 0x9e),
             syntax_operator: Color32::from_rgb(0xd4, 0xb0, 0xff),
             syntax_punctuation: Color32::from_rgb(0xbf, 0xc7, 0xd1),
+            syntax_diff_removed: Color32::from_rgb(0xff, 0x6b, 0x6b),
         }
     }
 
@@ -104,6 +107,7 @@ impl ThemePalette {
             syntax_comment: Color32::from_rgb(0x6a, 0x73, 0x7d),
             syntax_operator: Color32::from_rgb(0x5a, 0x3a, 0x8a),
             syntax_punctuation: Color32::from_rgb(0x4a, 0x53, 0x5d),
+            syntax_diff_removed: Color32::from_rgb(0xb3, 0x24, 0x24),
         }
     }
 }
@@ -361,6 +365,25 @@ pub fn is_dark_linux() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_diff_colors_meet_wcag_contrast() {
+        // FR-005 / A-78 / data-model.md §3: el rojo de las líneas eliminadas
+        // alcanza contraste WCAG ≥ 4,5:1 sobre `code_bg` en ambos temas.
+        for (dark_mode, palette) in [(false, ThemePalette::light()), (true, ThemePalette::dark())] {
+            let ratio = contrast_ratio(palette.syntax_diff_removed, palette.code_bg);
+            assert!(
+                ratio >= 4.5,
+                "contraste de syntax_diff_removed ({dark_mode}): {ratio:.2}:1"
+            );
+            // Y el verde de las añadidas (syntax_string) sigue cumpliendo.
+            let add_ratio = contrast_ratio(palette.syntax_string, palette.code_bg);
+            assert!(
+                add_ratio >= 4.5,
+                "contraste de syntax_string ({dark_mode}): {add_ratio:.2}:1"
+            );
+        }
+    }
 
     #[test]
     fn test_palettes_differ() {
