@@ -52,7 +52,7 @@ Instrucciones permanentes para sesiones de OpenCode y colaboradores en `lightmd`
 ## Verificación y comandos
 
 ```bash
-cargo test                                         # Suite completa (206 tests: 205 en verde, 1 ignorado; headless)
+cargo test                                         # Suite completa (252 tests: 249 en verde, 3 ignorados; headless)
 cargo test --lib parser::tests::test_hr_detection  # Ejecutar un único test de librería
 cargo test --bin lightmd tests::test_cli_version_flag # Ejecutar un único test del binario
 cargo run -- --diagnose                            # Informe de entorno (OS, sesión, DISPLAY/WAYLAND, ruta de log)
@@ -60,7 +60,7 @@ cargo run -- --debug README.md                     # Arrancar GUI registrando m�
 RUSTFLAGS="-C target-cpu=native" cargo build --release # Build nativo optimizado (usado por scripts/install_linux.sh)
 ```
 
-- **Tests 100 % headless:** ninguna prueba abre ventana de `eframe`/Wayland/X11. Los tests cubren `parser.rs` (47), `fonts.rs` (22), `links.rs` (20), `registration.rs` (15), `encoding.rs` (10), `theme.rs` (9), `highlight.rs` (7), `main.rs` (7), `inline.rs` (5), `watch.rs` (5), `block.rs` (3), `diagnostics.rs` (3), la lógica de `viewer/*` (26: codificación A-04 en `encoding.rs`, anclas A-03, resaltado A-01/A-05/A-06, fuente bold A-14, modal de enlaces US1, virtualización y cargas US2, vigilia US3), la decodificación del icono PNG embebido (`include_bytes!("../resources/lightmd.png")`) + constantes, y 27 tests de integración en `tests/` (`conformance.rs`, `resilience.rs`, `unicode_coverage.rs`, `unicode_encodings.rs`).
+- **Tests 100 % headless:** ninguna prueba abre ventana de `eframe`/Wayland/X11. La suite completa son 252 tests (249 en verde y 3 ignorados: `perf_1mb` y dos sondas de diagnóstico del arnés marcadas `#[ignore]`) entre unitarios (`parser.rs`, `fonts.rs`, `links.rs`, `registration.rs`, `encoding.rs`, `theme.rs`, `highlight.rs`, `main.rs`, `inline.rs`, `watch.rs`, `block.rs`, `diagnostics.rs`, la lógica de `viewer/*`) y de integración en `tests/` (`conformance.rs`, `resilience.rs`, `unicode_coverage.rs`, `unicode_encodings.rs`, `code_and_obsidian_rendering.rs` y el arnés de conformidad `commonmark_suite.rs` contra la suite oficial CommonMark 0.31.2, ≥ 90 % sobre evaluados).
 - **CI (`.github/workflows/`):** `ci.yml` se dispara en cada `push` y `pull_request`: `cargo fmt --check`, `cargo clippy --all-targets --locked -- -D warnings` y `cargo test --locked` en `ubuntu-latest` y `windows-latest`, más un job de MSRV con la toolchain declarada en `Cargo.toml` (`rust-version`). `release.yml` se dispara en tags `v*` o `workflow_dispatch`; ejecuta `cargo test --locked` en ambos sistemas y `cargo build --release --locked`.
 
 ## Arquitectura y particularidades del código
@@ -71,7 +71,7 @@ Visor Markdown nativo de 64 bits en Rust (`egui`/`eframe` 0.31 con `glow`, `wayl
 - `src/main.rs`: parseo manual de argumentos (`parse_cli_args`) sin `clap`.
   - **Flags heredados silenciosos:** `--safe-render` y `--grid-tables` (de v0.4/v0.5) se aceptan y se ignoran (`no-op`) para no romper lanzadores antiguos; cualquier otro flag desconocido devuelve `ExitCode::from(2)`.
   - Sólo toma el **primer** argumento posicional como ruta de archivo; los siguientes se ignoran **avisando en `stderr`** (A-18), sin alterar el código de salida.
-- `src/parser.rs`: parser Markdown propio, línea a línea, sin crates de Markdown externos y sin dependencias de GUI.
+- `src/parser.rs`: parser Markdown propio, línea a línea, sin crates de Markdown externos y sin dependencias de GUI. El AST incluye `InlineNode::WikiLink` (wikilinks de Obsidian `[[Nota]]`/`[[Nota|alias]]`, resueltos al clic contra el directorio del documento) e `InlineNode::Comment` (comentarios `%%...%%` que no se dibujan ni se indexan); el énfasis usa la pila de delimitadores de CommonMark con la regla del 3 (`src/inline.rs`), y la conformidad se mide con `tests/commonmark_suite.rs` (suite oficial 0.31.2 vendorizada con licencia CC-BY-SA 4.0).
   - **No normaliza tabuladores**: el `\t` se conserva literal en los bloques de código y cuenta como **1 nivel** (2 columnas) en listas y tareas (A-11) y como **4 columnas** en bloques de código indentados (FR-021 de la spec `008`).
   - Soporta formato inline anidado hasta tres niveles (p. ej. negrita dentro de cursiva, `***x***`), con las reglas de palabra de CommonMark (README, desde 0.8.0). Las líneas `>` consecutivas **sí** se agrupan en un único `Block::Quote` (con `InlineNode::Text("\n")` entre líneas) y `>>` se anida (A-27); las citas `> [!tipo]` de Obsidian se reconocen como `Block::Callout` (`src/callout.rs`) y el frontmatter YAML inicial (`---`…`---`) como `Block::Frontmatter` (`src/frontmatter.rs`).
   - `_`/`__` sólo abren énfasis en frontera no alfanumérica: `mi_variable_larga` es texto literal (A-12). El cierre de fence exige la misma marca, longitud ≥ apertura y sin texto adicional (A-12); las cercas abiertas exigen sangría ≤ 3 columnas y su etiqueta guarda el primer token del *info string* (A-71).
