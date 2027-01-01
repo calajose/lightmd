@@ -94,7 +94,7 @@ pub fn visible_text(blocks: &[Block]) -> String {
         .join("\n")
 }
 
-/// Destinos de enlaces, autolinks e imágenes, en orden de aparición.
+/// Destinos de enlaces, autolinks, *wikilinks* e imágenes, en orden de aparición.
 pub fn collect_links(blocks: &[Block]) -> Vec<String> {
     fn inline(nodes: &[InlineNode], out: &mut Vec<String>) {
         for node in nodes {
@@ -106,6 +106,7 @@ pub fn collect_links(blocks: &[Block]) -> Vec<String> {
                     inline(children, out);
                 }
                 InlineNode::Autolink { target, .. } => out.push(target.clone()),
+                InlineNode::WikiLink { target, .. } => out.push(target.clone()),
                 InlineNode::Bold(children)
                 | InlineNode::Italic(children)
                 | InlineNode::Strikethrough(children) => inline(children, out),

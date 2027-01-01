@@ -6,6 +6,75 @@ and this project adheres to [Semantic Versioning][semver].
 [semver]: https://semver.org/
 ## [Unreleased]
 
+## [1.0.0] - 2027-01-01
+
+Primera versión estable de LightMD Viewer (spec `013-gfm-conformance-and-wikilinks`):
+conformidad **CommonMark/GFM medida y verificada** contra la suite oficial, **wikilinks
+de Obsidian navegables** y limpieza de la sintaxis pendiente. Cierra las anomalías
+**A-73…A-81** (registradas antes de tocar el código) sin dependencias externas nuevas.
+A partir de esta versión se establece el compromiso SemVer de la 1.0.
+
+### Added
+
+- **Wikilinks de Obsidian navegables (US3, cierra A-75)**: `[[Nota]]`,
+  `[[Nota|alias]]`, `[[Nota#sección]]` y `[[#ancla]]` se dibujan como enlaces
+  clicables que abren la nota dentro del visor, resueltos contra el directorio del
+  documento con `.md` implícito y por el mismo flujo seguro de enlaces
+  (`classify_link`). El alias se dibuja e indexa en `Ctrl+F`; una nota inexistente
+  avisa en la barra de estado sin modal. Decisión del negocio (Q1, 2027-01-01).
+- **Arnés de conformidad contra la suite oficial CommonMark 0.31.2 (US4, cierra
+  A-79)**: nuevo `tests/commonmark_suite.rs` con la suite vendorizada (652 casos,
+  CC-BY-SA 4.0 atribuida en `tests/fixtures/commonmark/LICENSE.txt`), medición
+  reproducible con `cargo test --test commonmark_suite -- --nocapture` y umbral
+  automático ≥ 90 % sobre los casos evaluados. **Resultado verificado: 93,3 %
+  (502/538)**; las desviaciones declaradas (HTML literal, tabuladores = 2 columnas,
+  frontmatter, autolinks/wikilinks GFM-Obsidian, entidades fuera de la lista
+  cerrada) y los 36 casos no conformes restantes quedan documentados en la salida
+  del arnés y en las limitaciones del README.
+- **Resaltado de bloques `diff`/`patch` (US6, cierra A-78)**: líneas añadidas en
+  verde, eliminadas en rojo (nuevo color con contraste WCAG ≥ 4,5:1 verificado en
+  ambos temas) y cabeceras `@@` en gris, sin alterar el texto ni la copia.
+- **Comentarios `%%...%%` de Obsidian ocultos (US5, cierra A-76)**: no se dibujan
+  ni se indexan, como en Obsidian; un `%%` sin pareja permanece literal. Decisión
+  del negocio (Q2, 2027-01-01).
+
+### Fixed
+
+- **Tablas GFM con una sola tubería y sin pipes exteriores (US1, cierra A-73)**:
+  `a | b` sobre `--- | ---` ya se dibuja como tabla nativa (GFM), las filas sin
+  tubería continúan la tabla como celdas de una columna y la tabla termina en la
+  primera línea en blanco o al iniciar otro bloque.
+- **Entidades HTML acentuadas y tipográficas (US2, cierra A-74)**: la tabla cerrada
+  crece con 77 nombres nuevos —acentos latinos precompuestos (`&aacute;`, `&ntilde;`,
+  `&uuml;`…), comillas y guiones (`&ldquo;`, `&mdash;`…) y separadores (`&zwj;`…)—
+  decodificados en párrafos, celdas, títulos y etiquetas; las desconocidas siguen
+  literales.
+- **Énfasis conforme al estándar CommonMark (US4, cierra A-79)**: la resolución de
+  énfasis se sustituye por la pila de delimitadores de CommonMark con la regla
+  del 3 (traducción verificada de cmark 0.31.2, 128/130 casos de la sección de la
+  suite en verde). `****foo****` ya no deja restos, `*foo**bar**baz*` anida la
+  negrita y los espacios dentro de code spans multilínea se conservan.
+- **Definiciones de referencia multilínea (US7, cierra A-77)**: el destino y el
+  título pueden ocupar la línea siguiente (CommonMark §4.7) sin dejar párrafos
+  residuales visibles.
+- **Puntuación Unicode en el énfasis, listas y citas conformes**: `*£*bravo.` ya no
+  se interpreta como énfasis (puntuación Unicode P/S), las listas vacías no
+  interrumpen párrafos, cambiar de viñeta abre una lista nueva y la continuación
+  perezosa de citas sólo continúa párrafos.
+- **La línea base compila sin warnings (cierra A-81)**: dos variables sin uso en
+  `tests/code_and_obsidian_rendering.rs` rompían `cargo clippy --all-targets
+  --locked -- -D warnings` en la 0.10.0; corregidas.
+
+### Changed
+
+- **Documentación exacta de la 1.0.0 (US8, cierra A-80 con la Opción A del
+  negocio)**: el README declara que los binarios publicados en las releases son
+  `lightmd-x86_64-linux` y `lightmd-x86_64-windows.exe`, con `aarch64` soportado
+  por compilación manual (sin binario publicado; `release.yml` sin cambios), math/
+  LaTeX queda declarado como limitación fuera de alcance (decisión Q3) y se
+  documenta la sintaxis no soportada. La entrada 0.6.0 del CHANGELOG no se
+  reescribe: esta entrada deja constancia de la aclaración de binarios.
+
 ## [0.10.0] - 2026-12-30
 
 Sexta entrega de la fase de mantenimiento (spec `012-fix-code-block-rendering`):

@@ -1,0 +1,6 @@
+Suite oficial CommonMark 0.31.2 (spec.json, 652 casos).
+Copyright (C) 2014-16 John MacFarlane.
+Licencia: Creative Commons Attribution-ShareAlike 4.0 International (CC-BY-SA 4.0),
+https://creativecommons.org/licenses/by-sa/4.0/
+Fuente: https://spec.commonmark.org/0.31.2/spec.json (descargada y verificada el 2027-01-01).
+Vendorizada como fixture de pruebas de lightmd; ver research.md R7 de la spec 013.

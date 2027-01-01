@@ -51,6 +51,7 @@ pub(super) fn has_clickable(nodes: &[InlineNode]) -> bool {
         InlineNode::Link { .. }
         | InlineNode::Image { .. }
         | InlineNode::Autolink { .. }
+        | InlineNode::WikiLink { .. }
         | InlineNode::FootnoteRef { .. } => true,
         InlineNode::Bold(children)
         | InlineNode::Italic(children)
@@ -190,6 +191,32 @@ pub(super) fn render_inline_clickable(
                     *clicked_link = Some(format!("#fn:{id}"));
                 }
             }
+            InlineNode::WikiLink { target, anchor, .. } => {
+                let job = build_layout_job_styled(
+                    std::slice::from_ref(node),
+                    font_size,
+                    style,
+                    palette,
+                    active_query,
+                    active_occurrence,
+                    match_counter,
+                );
+                let resp = ui
+                    .add(egui::Label::new(job).sense(Sense::click()))
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                    .on_hover_text(target.as_str());
+                if resp.clicked() {
+                    // Centinela con la sintaxis de origen (como `#fn:` en las
+                    // notas al pie): `[[destino]]` o `[[destino#ancla]]`.
+                    let raw = match anchor {
+                        Some(a) => format!("[[{target}#{a}]]"),
+                        None => format!("[[{target}]]"),
+                    };
+                    *clicked_link = Some(raw);
+                }
+            }
+            // Q2 del negocio (2027-01-01): los comentarios `%%…%%` no se dibujan.
+            InlineNode::Comment { .. } => {}
             InlineNode::Bold(children) => render_inline_clickable(
                 ui,
                 children,
@@ -390,6 +417,26 @@ pub(super) fn append_inline_nodes(
                 active_occurrence,
                 match_counter,
             ),
+            InlineNode::WikiLink {
+                target,
+                anchor,
+                alias,
+            } => {
+                let text = crate::parser::wikilink_visible_text(target, anchor, alias);
+                append_node_text(
+                    job,
+                    &text,
+                    font_size,
+                    style.with_link(),
+                    palette,
+                    &query_lower,
+                    active_occurrence,
+                    match_counter,
+                );
+            }
+            // Q2 del negocio (2027-01-01): los comentarios `%%…%%` no se dibujan
+            // ni se indexan.
+            InlineNode::Comment { .. } => {}
             InlineNode::FootnoteRef { number, .. } => {
                 let text = format!("[{number}]");
                 append_node_text(
@@ -476,6 +523,7 @@ pub(super) fn token_color(kind: crate::highlight::TokenKind, palette: &ThemePale
         TokenKind::Comment => palette.syntax_comment,
         TokenKind::Operator => palette.syntax_operator,
         TokenKind::Punctuation => palette.syntax_punctuation,
+        TokenKind::DiffDel => palette.syntax_diff_removed,
         TokenKind::Plain => palette.fg,
     }
 }

@@ -2,7 +2,7 @@
 
 Visor Markdown ultraligero y nativo construido en **Rust** con **`egui` / `eframe`**.
 
-**Versión actual: [`v0.10.0`](https://github.com/calajose/lightmd/releases/tag/v0.10.0)**
+**Versión actual: [`v1.0.0`](https://github.com/calajose/lightmd/releases/tag/v1.0.0)**
 — ver el [CHANGELOG](./CHANGELOG.md) para el detalle de cada entrega.
 
 El **mismo código fuente** compila para Linux (Wayland y X11) y para Windows, ambos en
@@ -76,9 +76,12 @@ Desde la **0.8.0** el parser es propio y cubre, sin dependencias externas:
 | Citas y *callouts* | Contienen cualquier bloque (párrafos, listas, encabezados, tablas, código), anidan con `>`/`>>` y reconocen *callouts* de Obsidian (`> [!tipo]` con título opcional o predeterminado) en tema claro y oscuro. |
 | Código | Cercas `` ``` ``/`~~~` de longitud variable (con sangría de 0–3 espacios y lenguaje limpio) y bloques indentados con 4 espacios o un tabulador, con ajuste visual de línea y copia fiel. |
 | Frontmatter YAML | Bloque inicial delimitado por `---` al comienzo del documento; se presenta como tarjeta compacta de metadatos sin alterar las reglas horizontales sueltas. |
-| Tablas | Separador GFM obligatorio, `\|` literal, barras dentro de code spans, formato inline en celdas, alineación por el primer separador. |
+| Tablas | Separador GFM obligatorio —también sin tuberías exteriores (`a \| b` sobre `--- \| ---`) y filas sin tubería como celdas de una columna—, `\|` literal, barras dentro de code spans, formato inline en celdas, alineación por el primer separador. |
+| Wikilinks de Obsidian | `[[Nota]]` y `[[Nota\|alias]]` (también `[[Nota#sección]]` y `[[#ancla]]`): enlaces clicables que abren la nota dentro del visor, resueltos contra el directorio del documento (con `.md` implícito). El alias se dibuja e indexa en `Ctrl+F`; una nota inexistente avisa en la barra de estado sin modal. |
+| Comentarios de Obsidian | `%%texto%%`: no se dibujan ni se indexan (como en Obsidian); el texto original permanece intacto. Un `%%` sin pareja se muestra literal. |
+| Entidades HTML | Lista cerrada y documentada: además de las históricas (`&amp;`, `&#233;`, `&#xE9;`), acentos latinos precompuestos (`&aacute;`, `&ntilde;`, `&uuml;`…), comillas y guiones tipográficos (`&ldquo;`, `&mdash;`…) y separadores (`&zwj;`…). Las desconocidas quedan literales. |
 | Notas al pie | `[^id]` y `[^id]: …` con párrafos de continuación, numeración por primera referencia y enlaces de ida/vuelta `↩`. |
-| Resaltado | Rust, Python, JavaScript/TypeScript, JSON, TOML, YAML, shell, C/C++, HTML/CSS, SQL y Markdown. |
+| Resaltado | Rust, Python, JavaScript/TypeScript, JSON, TOML, YAML, shell, C/C++, HTML/CSS, SQL, Markdown y **diff/patch** (líneas añadidas en verde, eliminadas en rojo, cabeceras `@@` en gris). |
 | HTML | Se muestra como texto literal: nunca se ejecuta ni se interpreta. |
 
 **Diferencias declaradas frente a otras implementaciones:**
@@ -90,12 +93,17 @@ Desde la **0.8.0** el parser es propio y cubre, sin dependencias externas:
 - Los **límites de seguridad** siguen vigentes: 8 MB por archivo, 500 filas de tabla dibujadas, 2.000 coincidencias de búsqueda, zoom `0,7`–`2,0`, 10.000 notas y 10.000 referencias por documento.
 - Un **`---` inmediatamente bajo un párrafo** es Setext H2, no regla horizontal; suelto sigue siendo regla.
 - Los **encabezados y tablas dentro de una cita** se dibujan con la sangría de la cita; las tablas anidadas conservan sus propios límites.
+- Los **wikilinks de Obsidian** se resuelven **localmente**, contra el directorio del documento actual (añadiendo `.md` si falta): LightMD no mantiene un índice global de bóveda.
+- Los **comentarios `%%...%%`** se ocultan sólo a nivel inline (dentro de un párrafo, celda o título); las regiones de comentario que abarcan varios bloques no se ocultan.
+- La conformidad del parser frente a la especificación oficial CommonMark 0.31.2 se mide de forma reproducible con `cargo test --test commonmark_suite -- --nocapture` (≥ 90 % sobre los casos evaluados; las desviaciones declaradas se listan en la salida).
 
 ## Cambio de tecnología en 0.6.0 (Python → Rust)
 
 A partir de la **0.6.0** LightMD se reescribe por completo en **Rust** y
-**ya no es compatible con sistemas de 32 bits** (solo 64 bits: `x86_64` y
-`aarch64`).
+**ya no es compatible con sistemas de 32 bits** (solo 64 bits). Los **binarios
+publicados en las releases** son `lightmd-x86_64-linux` y
+`lightmd-x86_64-windows.exe`; la arquitectura **`aarch64`** está soportada por
+**compilación manual** (`cargo build --release`), sin binario publicado.
 
 **Motivos del cambio:**
 
@@ -313,7 +321,10 @@ el texto original se conserva intacto para búsqueda y copia.
 El fichero [`tests/fixtures/unicode.md`](./tests/fixtures/unicode.md) reúne una
 sección por categoría para comprobarlo en Linux y Windows.
 
-**Limitaciones conocidas** (fuera de alcance de la 0.8.2):
+**Limitaciones conocidas:**
+
+- **Math/LaTeX** (`$...$`, `$$...$$`): fuera de alcance por decisión de producto (2027-01-01); se muestra como texto literal.
+- **Sintaxis no soportada:** listas de definición (`término` + `: definición`), resaltado `==mark==`, subíndice/superíndice (`H~2~O`, `x^2^`), tablas *grid* de Pandoc, notas al pie inline `^[texto]`, frontmatter TOML (`+++`) y bloques HTML tipo 7 (`<mi-widget>`). Los wikilinks se resuelven localmente (ver «Diferencias declaradas»).
 
 - Escrituras que requieren composición compleja o escritura de derecha a
   izquierda: árabe, hebreo, escrituras índicas y tailandés.

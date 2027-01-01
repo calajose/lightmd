@@ -8,8 +8,7 @@
 //! se degrada a texto literal (FR-018).
 
 use crate::parser::{
-    inline_visible_text, normalize_reference_id, unescape_ascii_punct, InlineNode, InlineRefs,
-    MAX_INLINE_DEPTH,
+    normalize_reference_id, unescape_ascii_punct, InlineNode, InlineRefs, MAX_INLINE_DEPTH,
 };
 
 /// Punto de entrada del motor inline.
@@ -29,8 +28,7 @@ pub(crate) fn parse_inline_with(
     if depth > MAX_INLINE_DEPTH {
         return vec![InlineNode::Text(text.to_string())];
     }
-    let (nodes, _) = parse_seq(text, refs, allow_links, depth, None)
-        .unwrap_or_else(|| (vec![InlineNode::Text(text.to_string())], text.len()));
+    let nodes = parse_seq(text, refs, allow_links, depth);
     merge_text(nodes)
 }
 
@@ -53,25 +51,21 @@ fn merge_text(nodes: Vec<InlineNode>) -> Vec<InlineNode> {
     out
 }
 
-/// Resultado de un tramo: nodos y byte tras el que continuar.
-type SeqResult = Option<(Vec<InlineNode>, usize)>;
-
-/// Parsea una secuencia inline. Si `stop` es `Some((ch, needed))`, la secuencia
-/// termina en el primer run de `ch` que pueda cerrar y tenga al menos `needed`
-/// caracteres; devuelve `None` si no aparece ese cierre.
+/// Parsea una secuencia inline completa: tokeniza los constructos y resuelve
+/// el énfasis con la pila de delimitadores de CommonMark al final.
 fn parse_seq(
     text: &str,
     refs: Option<&InlineRefs>,
     allow_links: bool,
     depth: usize,
-    stop: Option<(char, usize)>,
-) -> SeqResult {
+) -> Vec<InlineNode> {
     if depth > MAX_INLINE_DEPTH {
-        return Some((vec![InlineNode::Text(text.to_string())], text.len()));
+        return vec![InlineNode::Text(text.to_string())];
     }
 
     let mut out: Vec<InlineNode> = Vec::new();
     let mut buf = String::new();
+    let mut delims: Vec<DelimRun> = Vec::new();
     let mut i = 0usize;
 
     while i < text.len() {
@@ -123,6 +117,17 @@ fn parse_seq(
             }
         }
 
+        // 3b. Wikilink de Obsidian `[[...]]` (FR-003 / A-75; data-model.md §1.1).
+        // Dentro de etiquetas de enlace y de código permanece literal.
+        if allow_links && rest.starts_with("[[") {
+            if let Some((node, consumed)) = parse_wikilink(rest) {
+                flush(&mut buf, &mut out);
+                out.push(node);
+                i += consumed;
+                continue;
+            }
+        }
+
         // 4. Autolink entre ángulos / HTML inline.
         if rest.starts_with('<') {
             if let Some((label, target, consumed)) = parse_angle_autolink(rest) {
@@ -141,48 +146,31 @@ fn parse_seq(
             }
         }
 
-        // 5. Delimitadores de énfasis / tachado.
+        // 5. Runs de delimitadores de énfasis / tachado (FR-008 / A-79): se
+        // registran en la pila y se resuelven al final con el algoritmo de
+        // CommonMark (regla del 3 incluida). Los runs de más de dos tildes son
+        // texto literal (regla GFM vigente).
         let ch = rest.chars().next().unwrap();
         if ch == '*' || ch == '_' || ch == '~' {
             let run_len = rest.chars().take_while(|&c| c == ch).count();
-            let (can_open, can_close) = flanking(text, i, run_len, ch);
-
-            if let Some((stop_ch, needed)) = stop {
-                if ch == stop_ch && can_close && run_len >= needed {
-                    flush(&mut buf, &mut out);
-                    return Some((out, i + needed));
-                }
+            if !(ch == '~' && run_len > 2) {
+                let (can_open, can_close) = flanking(text, i, run_len, ch);
+                flush(&mut buf, &mut out);
+                let node_idx = out.len();
+                out.push(InlineNode::Text(rest[..run_len].to_string()));
+                delims.push(DelimRun {
+                    ch,
+                    can_open,
+                    can_close,
+                    node_idx,
+                    len: run_len,
+                    dead: false,
+                });
+                i += run_len;
+                continue;
             }
-
-            // GFM: el tachado usa runs de 1 o 2 tildes; runs mayores son texto.
-            let usable = if ch == '~' {
-                if run_len > 2 {
-                    0
-                } else {
-                    run_len
-                }
-            } else {
-                run_len.min(3)
-            };
-
-            if usable > 0 && can_open {
-                if let Some((children, next)) = parse_seq(
-                    &text[i + run_len..],
-                    refs,
-                    allow_links,
-                    depth + 1,
-                    Some((ch, usable)),
-                ) {
-                    flush(&mut buf, &mut out);
-                    out.push(make_emphasis(ch, usable, children));
-                    i += run_len + next;
-                    continue;
-                }
-            }
-
-            // Sin cierre válido: el run queda literal.
-            buf.push_str(&rest[..run_len * ch.len_utf8()]);
-            i += run_len * ch.len_utf8();
+            buf.push_str(&rest[..run_len]);
+            i += run_len;
             continue;
         }
 
@@ -205,16 +193,233 @@ fn parse_seq(
             }
         }
 
+        // 8. Comentario de Obsidian `%%...%%` (FR-004 / A-76; data-model.md §1.2).
+        // Después de los autolinks para no romper URLs con `%`; los code spans
+        // ya se han consumido en el paso 2, así que aquí nunca se interpretan.
+        // El comentario absorbe un espacio previo para que el texto visible se
+        // lea continuo («Texto %%x%% final» → «Texto final», FR-004).
+        if rest.starts_with("%%") {
+            if let Some((content, consumed)) = parse_obsidian_comment(rest) {
+                if buf.ends_with(' ') {
+                    buf.pop();
+                }
+                flush(&mut buf, &mut out);
+                out.push(InlineNode::Comment { content });
+                i += consumed;
+                continue;
+            }
+        }
+
+        // Los saltos de línea reales de un párrafo llegan como `\r` desde
+        // `join_paragraph_lines` (CommonMark §6.8): precedidos de 2+ espacios
+        // son salto duro (los espacios se consumen); en caso contrario, salto
+        // blando que equivale a un espacio. Los `\n` procedentes de entidades
+        // pasan intactos (ejemplo 39 de la suite).
+        if ch == '\r' {
+            let trailing_spaces = buf.chars().rev().take_while(|c| *c == ' ').count();
+            for _ in 0..trailing_spaces {
+                buf.pop();
+            }
+            if trailing_spaces >= 2 {
+                buf.push('\n');
+            } else {
+                buf.push(' ');
+            }
+            i += 1;
+            continue;
+        }
+
         buf.push(ch);
         i += ch.len_utf8();
     }
 
     flush(&mut buf, &mut out);
-    if stop.is_some() {
-        None
-    } else {
-        Some((out, i))
+    // Resolución del énfasis con la pila de delimitadores (FR-008 / A-79).
+    process_emphasis(&mut out, &mut delims);
+    out
+}
+
+/// Run de delimitadores de énfasis pendiente de resolver (CommonMark §0.1,
+/// `data-model.md` §2.3). `len` es la longitud actual restante del run (los
+/// caracteres se consumen al emparejar); `node_idx` apunta al nodo `Text` que
+/// contiene exactamente el run dentro de la lista de nodos.
+#[derive(Debug, Clone)]
+struct DelimRun {
+    ch: char,
+    can_open: bool,
+    can_close: bool,
+    node_idx: usize,
+    len: usize,
+    dead: bool,
+}
+
+/// Resuelve el énfasis sobre los nodos ya tokenizados: recorre los runs de
+/// delimitadores de izquierda a derecha y empareja cada closer con el opener
+/// válido más cercano, aplicando la regla del 3 de CommonMark y la cota
+/// `openers_bottom` (traducción fiel de `process_emphasis` de cmark 0.31.2,
+/// verificada contra la suite oficial y la implementación de referencia).
+fn process_emphasis(nodes: &mut Vec<InlineNode>, delims: &mut [DelimRun]) {
+    if delims.is_empty() {
+        return;
     }
+    // Cota inferior de búsqueda de opener por (carácter, can_open, len % 3):
+    // '_' → 2 + can_open·3 + len%3 · '*' → 8 + can_open·3 + len%3.
+    let mut openers_bottom = [0usize; 15];
+    let mut closer_idx = 0usize;
+    while closer_idx < delims.len() {
+        if delims[closer_idx].dead || !delims[closer_idx].can_close {
+            closer_idx += 1;
+            continue;
+        }
+        let bottom_idx = match delims[closer_idx].ch {
+            '_' => 2 + if delims[closer_idx].can_open { 3 } else { 0 } + delims[closer_idx].len % 3,
+            _ => 8 + if delims[closer_idx].can_open { 3 } else { 0 } + delims[closer_idx].len % 3,
+        };
+        // Buscar hacia atrás el opener válido más cercano.
+        let bound = openers_bottom[bottom_idx];
+        let mut opener_idx: Option<usize> = None;
+        let mut j = closer_idx;
+        while j > bound {
+            j -= 1;
+            let d = &delims[j];
+            if d.dead || !d.can_open || d.ch != delims[closer_idx].ch {
+                continue;
+            }
+            let closer = &delims[closer_idx];
+            // Regla GFM vigente del tachado: el cierre debe alcanzar la
+            // longitud de la apertura (comportamiento previo preservado;
+            // `~~a~` queda literal).
+            if d.ch == '~' && closer.len < d.len {
+                continue;
+            }
+            // Regla del 3 (traducción literal de cmark): el emparejamiento se
+            // permite si el delimitador no es «odd», o closer.len % 3 == 0, o
+            // (opener.len + closer.len) % 3 != 0.
+            let odd = closer.can_open || d.can_close;
+            if !odd || closer.len.is_multiple_of(3) || !(d.len + closer.len).is_multiple_of(3) {
+                opener_idx = Some(j);
+                break;
+            }
+        }
+        match opener_idx {
+            Some(oi) => {
+                // S_insert_emph: devuelve el índice por el que continuar (el
+                // mismo closer si aún le quedan caracteres).
+                closer_idx = insert_emph(nodes, delims, oi, closer_idx);
+            }
+            None => {
+                // Sin opener: fijar cota para búsquedas futuras y retirar el
+                // closer si tampoco puede abrir (su texto queda literal).
+                openers_bottom[bottom_idx] = closer_idx;
+                if !delims[closer_idx].can_open {
+                    delims[closer_idx].dead = true;
+                }
+                closer_idx += 1;
+            }
+        }
+    }
+}
+
+/// Inserta el énfasis entre `op` y `cl` (traducción de `S_insert_emph` de
+/// cmark): consume `use_delims` caracteres del run de apertura (por el final)
+/// y del de cierre (por el inicio), mata los delimitadores intermedios y
+/// envuelve los nodos intermedios. Devuelve el índice del closer por el que
+/// continuar (el mismo si no se agotó; el siguiente en caso contrario).
+fn insert_emph(
+    nodes: &mut Vec<InlineNode>,
+    delims: &mut [DelimRun],
+    op: usize,
+    cl: usize,
+) -> usize {
+    let on = delims[op].node_idx;
+    let cn = delims[cl].node_idx;
+    let ch = delims[op].ch;
+    let use_delims = if delims[cl].len >= 2 && delims[op].len >= 2 {
+        2
+    } else {
+        1
+    };
+
+    // Consumir caracteres del run de apertura (por el final) y del de cierre
+    // (por el inicio). Los delimitadores son ASCII de 1 byte.
+    if let InlineNode::Text(s) = &mut nodes[on] {
+        let new_len = s.len().saturating_sub(use_delims);
+        s.truncate(new_len);
+    }
+    if let InlineNode::Text(s) = &mut nodes[cn] {
+        s.drain(..use_delims.min(s.len()));
+    }
+    delims[op].len -= use_delims;
+    delims[cl].len -= use_delims;
+
+    // Los delimitadores estrictamente entre opener y closer mueren: su texto
+    // queda literal dentro del contenido envuelto.
+    for d in delims.iter_mut().take(cl).skip(op + 1) {
+        d.dead = true;
+    }
+
+    // Envolver los nodos intermedios en Italic/Bold/Strikethrough.
+    let inner: Vec<InlineNode> = nodes.drain(on + 1..cn).collect();
+    let emph = make_emphasis(ch, use_delims, inner);
+    nodes.insert(on + 1, emph);
+    // El rango [on+1, cn) de longitud L pasa a medir 1.
+    let shift = (on + 2) as isize - cn as isize;
+    for d in delims.iter_mut() {
+        if !d.dead && d.node_idx >= cn {
+            d.node_idx = (d.node_idx as isize + shift) as usize;
+        }
+    }
+
+    // Si el opener se agotó, retirar su nodo (y desplazar índices).
+    if delims[op].len == 0 {
+        delims[op].dead = true;
+        nodes.remove(on);
+        for d in delims.iter_mut() {
+            if !d.dead && d.node_idx > on {
+                d.node_idx -= 1;
+            }
+        }
+    }
+
+    // Si el closer se agotó, retirar su nodo y continuar por el siguiente;
+    // si no, el mismo closer se reprocesa (puede emparejar de nuevo).
+    if delims[cl].len == 0 {
+        delims[cl].dead = true;
+        let cn_now = delims[cl].node_idx;
+        nodes.remove(cn_now);
+        for d in delims.iter_mut() {
+            if !d.dead && d.node_idx > cn_now {
+                d.node_idx -= 1;
+            }
+        }
+        // Puede haber delimitadores muertos justo después: el bucle principal
+        // los salta por el flag `dead`.
+        cl + 1
+    } else {
+        cl
+    }
+}
+
+/// Decodifica las entidades HTML de una cadena (destinos y títulos de enlace,
+/// cadenas de información de cerca: CommonMark las decodifica allí, ejemplos
+/// 32–34 de la suite). Las entidades desconocidas quedan literales.
+pub(crate) fn decode_entities(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut i = 0usize;
+    while i < text.len() {
+        let rest = &text[i..];
+        if rest.starts_with('&') {
+            if let Some((decoded, consumed)) = parse_entity(rest) {
+                out.push_str(&decoded);
+                i += consumed;
+                continue;
+            }
+        }
+        let ch = rest.chars().next().unwrap();
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
 }
 
 fn flush(buf: &mut String, out: &mut Vec<InlineNode>) {
@@ -223,15 +428,98 @@ fn flush(buf: &mut String, out: &mut Vec<InlineNode>) {
     }
 }
 
-fn make_emphasis(ch: char, len: usize, children: Vec<InlineNode>) -> InlineNode {
+/// Wikilink de Obsidian: `[[destino]]`, `[[destino|alias]]`, `[[destino#ancla]]`
+/// y `[[#ancla]]` (FR-003 / A-75; data-model.md §1.1). Devuelve `None` para
+/// formas inválidas (`[[]]`, `[[ ]]`, `[[|#x]]`), que quedan literales. El
+/// destino se guarda crudo: la resolución de rutas ocurre al hacer clic.
+fn parse_wikilink(rest: &str) -> Option<(InlineNode, usize)> {
+    let after_open = rest.strip_prefix("[[")?;
+    let close = after_open.find("]]")?;
+    let inner = &after_open[..close];
+    if inner.trim().is_empty() {
+        return None;
+    }
+    let (dest_part, alias_raw) = match inner.split_once('|') {
+        Some((d, a)) => (d, Some(a)),
+        None => (inner, None),
+    };
+    let (target, anchor) = match dest_part.split_once('#') {
+        Some((t, a)) if !a.is_empty() => (t, Some(a.to_string())),
+        Some((t, _)) => (t, None),
+        None => (dest_part, None),
+    };
+    if target.trim().is_empty() && anchor.is_none() {
+        return None;
+    }
+    let alias = alias_raw.filter(|a| !a.is_empty()).map(str::to_string);
+    Some((
+        InlineNode::WikiLink {
+            target: target.to_string(),
+            anchor,
+            alias,
+        },
+        2 + close + 2,
+    ))
+}
+
+/// Comentario inline de Obsidian `%%texto%%` (FR-004 / A-76; data-model.md §1.2).
+/// Emparejado por pares de izquierda a derecha; sin pareja de cierre (o con
+/// contenido vacío, `%%%%`) queda literal.
+fn parse_obsidian_comment(rest: &str) -> Option<(String, usize)> {
+    let after_open = rest.strip_prefix("%%")?;
+    let close = after_open.find("%%")?;
+    let content = &after_open[..close];
+    if content.is_empty() {
+        return None;
+    }
+    Some((content.to_string(), 2 + close + 2))
+}
+
+/// Construye el nodo de énfasis ya emparejado (FR-008 / data-model.md §2.3):
+/// `~` → tachado GFM; 1 carácter → cursiva; 2 → negrita (el anidamiento, como
+/// `***x***` → `Italic(Bold)`, lo produce la pila de delimitadores).
+fn make_emphasis(ch: char, use_delims: usize, children: Vec<InlineNode>) -> InlineNode {
     if ch == '~' {
         return InlineNode::Strikethrough(children);
     }
-    match len {
-        0 | 1 => InlineNode::Italic(children),
-        2 => InlineNode::Bold(children),
-        _ => InlineNode::Italic(vec![InlineNode::Bold(children)]),
+    if use_delims == 1 {
+        InlineNode::Italic(children)
+    } else {
+        InlineNode::Bold(children)
     }
+}
+
+/// ¿Es `c` puntuación según CommonMark (categorías Unicode P o S)? Aproximación
+/// por rangos sobre `std` (sin tablas Unicode externas, Principio IV): ASCII,
+/// Latin-1 (incluidos símbolos monetarios y matemáticos), puntuación general,
+/// monedas, flechas, operadores matemáticos, formas y símbolos comunes. Sin
+/// esto, `*£*bravo.` se interpretaría como énfasis en lugar de texto literal
+/// (suite CommonMark, ejemplo 354).
+fn is_commonmark_punctuation(c: char) -> bool {
+    if c.is_ascii_punctuation() {
+        return true;
+    }
+    matches!(
+        c as u32,
+        0x00A1..=0x00BF
+            | 0x00D7
+            | 0x00F7
+            | 0x2010..=0x2027
+            | 0x2030..=0x205E
+            | 0x20A0..=0x20BF
+            | 0x2100..=0x214F
+            | 0x2190..=0x21FF
+            | 0x2200..=0x22FF
+            | 0x25A0..=0x25FF
+            | 0x2600..=0x26FF
+            | 0x2700..=0x27BF
+            | 0x2E00..=0x2E7F
+            | 0x3001..=0x3003
+            | 0xFF01..=0xFF0F
+            | 0xFF1A..=0xFF20
+            | 0xFF3B..=0xFF40
+            | 0xFF5B..=0xFF65
+    )
 }
 
 /// Calcula `(can_open, can_close)` para un run de delimitadores.
@@ -248,8 +536,8 @@ fn flanking(text: &str, at: usize, run_len: usize, ch: char) -> (bool, bool) {
         Some(c) => c.is_whitespace(),
         None => true,
     };
-    let before_punct = before.is_some_and(|c| c.is_ascii_punctuation());
-    let after_punct = after.is_some_and(|c| c.is_ascii_punctuation());
+    let before_punct = before.is_some_and(is_commonmark_punctuation);
+    let after_punct = after.is_some_and(is_commonmark_punctuation);
 
     let left_flanking = !after_ws && (!after_punct || before_ws || before_punct);
     let right_flanking = !before_ws && (!before_punct || after_ws || after_punct);
@@ -276,7 +564,7 @@ fn parse_code_span(rest: &str) -> Option<(String, usize)> {
         let close_run = rest[pos..].chars().take_while(|&c| c == '`').count();
         if close_run == run {
             let raw = &rest[after_open..pos];
-            let mut content = raw.replace('\n', " ");
+            let mut content = raw.replace(['\n', '\r'], " ");
             if content.len() >= 2
                 && content.starts_with(' ')
                 && content.ends_with(' ')
@@ -326,6 +614,22 @@ fn parse_link_or_image(
     // Destino inline `(...)`.
     if let Some(after_paren) = after.strip_prefix('(') {
         if let Some((target, title, consumed)) = parse_destination_title(after_paren) {
+            // Línea base de regresión (specs 000–007): `[]()` —etiqueta Y
+            // destino vacíos— permanece literal, aunque CommonMark lo admita
+            // como enlace (desviación declarada, documentada en la spec 013).
+            // Una etiqueta vacía con destino no vacío sí es enlace (ejemplo 484).
+            if !is_image && label.is_empty() && target.is_empty() {
+                return None;
+            }
+            // CommonMark: un enlace no puede contener otro enlace. Si la
+            // etiqueta ya contiene un enlace, el enlace exterior falla y queda
+            // literal (el interior se parsea al continuar el escáner).
+            if !is_image {
+                let label_nodes = parse_seq(label, refs, true, depth + 1);
+                if contains_link(&label_nodes) {
+                    return None;
+                }
+            }
             let total = label_end + 1 + 1 + consumed;
             return Some((
                 build_link_node(label, target, title, is_image, refs, depth),
@@ -344,6 +648,12 @@ fn parse_link_or_image(
                 ref_label
             };
             if let Some((target, title)) = resolve_reference(id, refs) {
+                if !is_image {
+                    let label_nodes = parse_seq(label, refs, true, depth + 1);
+                    if contains_link(&label_nodes) {
+                        return None;
+                    }
+                }
                 let total = label_end + 1 + 1 + ref_end + 1;
                 return Some((
                     build_link_node(label, target, title, is_image, refs, depth),
@@ -375,16 +685,13 @@ fn build_link_node(
     depth: usize,
 ) -> InlineNode {
     if is_image {
-        let alt = inline_visible_text(
-            &parse_seq(label, refs, false, depth + 1, None)
-                .map(|(n, _)| n)
-                .unwrap_or_default(),
-        );
+        // El texto alternativo es texto plano del contenido: las imágenes
+        // anidadas aportan su propio alt y los enlaces su etiqueta (CommonMark,
+        // ejemplos 520 y 574 de la suite).
+        let alt = plain_alt_text(&parse_seq(label, refs, false, depth + 1));
         InlineNode::Image { alt, target, title }
     } else {
-        let children = parse_seq(label, refs, false, depth + 1, None)
-            .map(|(n, _)| n)
-            .unwrap_or_else(|| vec![InlineNode::Text(label.to_string())]);
+        let children = parse_seq(label, refs, false, depth + 1);
         InlineNode::Link {
             children,
             target,
@@ -393,25 +700,89 @@ fn build_link_node(
     }
 }
 
+/// ¿Contiene el subárbol algún enlace? (CommonMark: los enlaces no anidan.)
+fn contains_link(nodes: &[InlineNode]) -> bool {
+    nodes.iter().any(|n| match n {
+        InlineNode::Link { .. } => true,
+        InlineNode::Bold(c) | InlineNode::Italic(c) | InlineNode::Strikethrough(c) => {
+            contains_link(c)
+        }
+        _ => false,
+    })
+}
+
+/// Texto plano del contenido de una descripción de imagen (CommonMark §6.3):
+/// sin el marcador `🖼` ni formato; imágenes anidadas aportan su `alt` y los
+/// enlaces el texto de su etiqueta.
+fn plain_alt_text(nodes: &[InlineNode]) -> String {
+    let mut out = String::new();
+    for node in nodes {
+        match node {
+            InlineNode::Text(s) | InlineNode::Code(s) | InlineNode::Html(s) => out.push_str(s),
+            InlineNode::Bold(c) | InlineNode::Italic(c) | InlineNode::Strikethrough(c) => {
+                out.push_str(&plain_alt_text(c))
+            }
+            InlineNode::Link { children, .. } => out.push_str(&plain_alt_text(children)),
+            InlineNode::Image { alt, .. } => out.push_str(alt),
+            InlineNode::Autolink { label, .. } => out.push_str(label),
+            InlineNode::FootnoteRef { number, .. } => out.push_str(&format!("[{number}]")),
+            InlineNode::WikiLink {
+                target,
+                anchor,
+                alias,
+            } => out.push_str(&crate::parser::wikilink_visible_text(target, anchor, alias)),
+            InlineNode::Comment { .. } => {}
+        }
+    }
+    out
+}
+
 fn resolve_reference(id: &str, refs: Option<&InlineRefs>) -> Option<(String, Option<String>)> {
     let refs = refs?;
-    let key = normalize_reference_id(&unescape_ascii_punct(id));
+    // CommonMark compara etiquetas SIN procesar escapes (ejemplo 545): la
+    // clave es el texto crudo plegado.
+    let key = normalize_reference_id(id);
     refs.link_refs
         .get(&key)
         .map(|link| (link.target.clone(), link.title.clone()))
 }
 
-/// Índice del `]` que cierra el `[` en `start`.
+/// Índice del `]` que cierra el `[` en `start`. Los *code spans* protegen su
+/// contenido: un `]` dentro de `` `…` `` no cierra la etiqueta (CommonMark;
+/// ejemplo 342 de la suite).
 fn find_matching_bracket(text: &str, start: usize) -> Option<usize> {
     let mut depth = 0usize;
     let mut escaped = false;
-    for (off, ch) in text[start..].char_indices() {
+    let mut code_run: Option<usize> = None;
+    let mut chars = text[start..].char_indices().peekable();
+    while let Some((off, ch)) = chars.next() {
         if escaped {
             escaped = false;
             continue;
         }
+        if let Some(open_run) = code_run {
+            if ch == '`' {
+                let mut run = 1usize;
+                while chars.peek().is_some_and(|(_, c)| *c == '`') {
+                    chars.next();
+                    run += 1;
+                }
+                if run == open_run {
+                    code_run = None;
+                }
+            }
+            continue;
+        }
         match ch {
             '\\' => escaped = true,
+            '`' => {
+                let mut run = 1usize;
+                while chars.peek().is_some_and(|(_, c)| *c == '`') {
+                    chars.next();
+                    run += 1;
+                }
+                code_run = Some(run);
+            }
             '[' => depth += 1,
             ']' => {
                 depth = depth.saturating_sub(1);
@@ -443,7 +814,7 @@ fn parse_destination_title(inner: &str) -> Option<(String, Option<String>, usize
         if raw.contains('<') || raw.contains('\n') || raw.contains('\r') {
             return None;
         }
-        target = unescape_ascii_punct(raw);
+        target = unescape_ascii_punct(&decode_entities(raw));
         pos = close + 1;
     } else {
         let start = pos;
@@ -477,10 +848,9 @@ fn parse_destination_title(inner: &str) -> Option<(String, Option<String>, usize
             }
         }
         let end = end?;
-        if end == start {
-            return None;
-        }
-        target = unescape_ascii_punct(&inner[start..end]);
+        // Destino vacío permitido (`[link]()`, CommonMark; ejemplo 485): la
+        // etiqueta vacía (`[]()`) sigue siendo literal (regresión protegida).
+        target = unescape_ascii_punct(&decode_entities(&inner[start..end]));
         pos = end;
     }
 
@@ -495,7 +865,7 @@ fn parse_destination_title(inner: &str) -> Option<(String, Option<String>, usize
         b')' => Some((target, None, pos + 1)),
         quote @ (b'"' | b'\'') => {
             let close = find_unescaped(inner, pos + 1, quote as char)?;
-            let title = unescape_ascii_punct(&inner[pos + 1..close]);
+            let title = unescape_ascii_punct(&decode_entities(&inner[pos + 1..close]));
             pos = close + 1;
             while pos < bytes.len() && (bytes[pos] == b' ' || bytes[pos] == b'\t') {
                 pos += 1;
@@ -508,7 +878,7 @@ fn parse_destination_title(inner: &str) -> Option<(String, Option<String>, usize
         }
         b'(' => {
             let close = find_unescaped(inner, pos + 1, ')')?;
-            let title = unescape_ascii_punct(&inner[pos + 1..close]);
+            let title = unescape_ascii_punct(&decode_entities(&inner[pos + 1..close]));
             pos = close + 1;
             while pos < bytes.len() && (bytes[pos] == b' ' || bytes[pos] == b'\t') {
                 pos += 1;
@@ -709,6 +1079,15 @@ fn parse_inline_html(rest: &str) -> Option<(String, usize)> {
         idx = 2;
     }
     let name_start = idx;
+    // El nombre debe empezar por letra y seguir con letras, dígitos o guiones
+    // (CommonMark §6.6); tras él sólo puede venir espacio, `/` o `>`.
+    let first_ok = rest[name_start..]
+        .chars()
+        .next()
+        .is_some_and(|c| c.is_ascii_alphabetic());
+    if !first_ok {
+        return None;
+    }
     while idx < rest.len()
         && rest[idx..]
             .chars()
@@ -718,6 +1097,12 @@ fn parse_inline_html(rest: &str) -> Option<(String, usize)> {
         idx += rest[idx..].chars().next().unwrap().len_utf8();
     }
     if idx == name_start {
+        return None;
+    }
+    let next_ch = rest[idx..].chars().next();
+    if !matches!(next_ch, None | Some('>') | Some('/'))
+        && !next_ch.is_some_and(|c| c.is_whitespace())
+    {
         return None;
     }
     let end = rest[idx..].find('>')?;
@@ -824,6 +1209,86 @@ fn named_entity(name: &str) -> Option<&'static str> {
         "Omega" => "Ω",
         "Sigma" => "Σ",
         "Pi" => "Π",
+        // FR-002 / A-74: lista cerrada ampliada — acentos latinos
+        // precompuestos (español, francés, alemán, portugués).
+        "aacute" => "á",
+        "Aacute" => "Á",
+        "eacute" => "é",
+        "Eacute" => "É",
+        "iacute" => "í",
+        "Iacute" => "Í",
+        "oacute" => "ó",
+        "Oacute" => "Ó",
+        "uacute" => "ú",
+        "Uacute" => "Ú",
+        "uuml" => "ü",
+        "Uuml" => "Ü",
+        "ntilde" => "ñ",
+        "Ntilde" => "Ñ",
+        "auml" => "ä",
+        "Auml" => "Ä",
+        "ouml" => "ö",
+        "Ouml" => "Ö",
+        "agrave" => "à",
+        "Agrave" => "À",
+        "egrave" => "è",
+        "Egrave" => "È",
+        "ograve" => "ò",
+        "Ograve" => "Ò",
+        "ugrave" => "ù",
+        "Ugrave" => "Ù",
+        "acirc" => "â",
+        "Acirc" => "Â",
+        "ecirc" => "ê",
+        "Ecirc" => "Ê",
+        "icirc" => "î",
+        "Icirc" => "Î",
+        "ocirc" => "ô",
+        "Ocirc" => "Ô",
+        "ucirc" => "û",
+        "Ucirc" => "Û",
+        "ccedil" => "ç",
+        "Ccedil" => "Ç",
+        "atilde" => "ã",
+        "Atilde" => "Ã",
+        "otilde" => "õ",
+        "Otilde" => "Õ",
+        "aring" => "å",
+        "Aring" => "Å",
+        "aelig" => "æ",
+        "AElig" => "Æ",
+        "oslash" => "ø",
+        "Oslash" => "Ø",
+        "oe" => "œ",
+        "OE" => "Œ",
+        "szlig" => "ß",
+        "eth" => "ð",
+        "ETH" => "Ð",
+        "thorn" => "þ",
+        "THORN" => "Þ",
+        // FR-002 / A-74: tipográficas, espaciado y símbolos comunes.
+        "ldquo" => "\u{201c}",
+        "rdquo" => "\u{201d}",
+        "lsquo" => "\u{2018}",
+        "rsquo" => "\u{2019}",
+        "sbquo" => "\u{201a}",
+        "bdquo" => "\u{201e}",
+        "oline" => "\u{203e}",
+        "minus" => "\u{2212}",
+        "shy" => "\u{ad}",
+        "ensp" => "\u{2002}",
+        "emsp" => "\u{2003}",
+        "thinsp" => "\u{2009}",
+        "zwj" => "\u{200d}",
+        "zwnj" => "\u{200c}",
+        "lrm" => "\u{200e}",
+        "rlm" => "\u{200f}",
+        "sup1" => "\u{b9}",
+        "frac34" => "\u{be}",
+        "iquest" => "¿",
+        "iexcl" => "¡",
+        "check" => "✓",
+        "star" => "★",
         _ => return None,
     })
 }
@@ -874,10 +1339,226 @@ mod tests {
     }
 
     #[test]
+    fn test_emphasis_rule_of_three() {
+        // FR-008 / A-79: salidas del estándar CommonMark, verificadas el
+        // 2027-01-01 con la implementación de referencia oficial (paquete
+        // `commonmark` de John MacFarlane).
+        assert_eq!(
+            parse_inline("****foo****"),
+            vec![InlineNode::Bold(vec![InlineNode::Bold(vec![
+                InlineNode::Text("foo".into())
+            ])])]
+        );
+        assert_eq!(
+            parse_inline("*foo**bar**baz*"),
+            vec![InlineNode::Italic(vec![
+                InlineNode::Text("foo".into()),
+                InlineNode::Bold(vec![InlineNode::Text("bar".into())]),
+                InlineNode::Text("baz".into()),
+            ])]
+        );
+        // `***foo**bar***` → salida canónica `foobar**` (el residual final `**`
+        // lo produce el propio estándar, como en el ejemplo `**foo***` de la
+        // suite; la expectativa inicial «sin restos» quedó refutada).
+        assert_eq!(
+            parse_inline("***foo**bar***"),
+            vec![
+                InlineNode::Italic(vec![
+                    InlineNode::Bold(vec![InlineNode::Text("foo".into())]),
+                    InlineNode::Text("bar".into()),
+                ]),
+                InlineNode::Text("**".into()),
+            ]
+        );
+        // Casos adicionales verificados contra la implementación de referencia.
+        assert_eq!(
+            parse_inline("**a *b** c*"),
+            vec![InlineNode::Italic(vec![
+                InlineNode::Italic(vec![
+                    InlineNode::Text("a ".into()),
+                    InlineNode::Italic(vec![InlineNode::Text("b".into())]),
+                ]),
+                InlineNode::Text(" c".into()),
+            ])]
+        );
+        assert_eq!(
+            parse_inline("a*b*c"),
+            vec![
+                InlineNode::Text("a".into()),
+                InlineNode::Italic(vec![InlineNode::Text("b".into())]),
+                InlineNode::Text("c".into()),
+            ]
+        );
+        assert_eq!(
+            parse_inline("**foo**bar**"),
+            vec![
+                InlineNode::Bold(vec![InlineNode::Text("foo".into())]),
+                InlineNode::Text("bar**".into()),
+            ]
+        );
+        // Regresión idéntica de las reglas vigentes.
+        assert_eq!(
+            parse_inline("**a *b* c**"),
+            vec![InlineNode::Bold(vec![
+                InlineNode::Text("a ".into()),
+                InlineNode::Italic(vec![InlineNode::Text("b".into())]),
+                InlineNode::Text(" c".into()),
+            ])]
+        );
+        assert_eq!(
+            parse_inline("***x***"),
+            vec![InlineNode::Italic(vec![InlineNode::Bold(vec![
+                InlineNode::Text("x".into())
+            ])])]
+        );
+        assert_eq!(
+            parse_inline("~~a **b**~~"),
+            vec![InlineNode::Strikethrough(vec![
+                InlineNode::Text("a ".into()),
+                InlineNode::Bold(vec![InlineNode::Text("b".into())]),
+            ])]
+        );
+        assert_eq!(
+            parse_inline("mi_variable_larga"),
+            vec![InlineNode::Text("mi_variable_larga".into())]
+        );
+        assert_eq!(
+            parse_inline("foo__bar__"),
+            vec![InlineNode::Text("foo__bar__".into())]
+        );
+        assert_eq!(
+            parse_inline("~~sin cierre"),
+            vec![InlineNode::Text("~~sin cierre".into())]
+        );
+        assert_eq!(
+            parse_inline("**sin cierre"),
+            vec![InlineNode::Text("**sin cierre".into())]
+        );
+        assert_eq!(
+            parse_inline("``a ` b``"),
+            vec![InlineNode::Code("a ` b".into())]
+        );
+        assert_eq!(
+            parse_inline("\\*no cursiva\\*"),
+            vec![InlineNode::Text("*no cursiva*".into())]
+        );
+    }
+
+    #[test]
     fn test_entity_out_of_range_is_literal() {
         assert_eq!(
             parse_inline("&#x110000;"),
             vec![InlineNode::Text("&#x110000;".into())]
+        );
+    }
+
+    #[test]
+    fn test_extended_entities() {
+        // FR-002 / A-74: la lista cerrada ampliada decodifica; las desconocidas
+        // permanecen literales. La tabla completa se valida nombre a nombre.
+        let expected: &[(&str, &str)] = &[
+            // Acentos latinos precompuestos (ES/FR/DE/PT).
+            ("aacute", "á"),
+            ("Aacute", "Á"),
+            ("eacute", "é"),
+            ("Eacute", "É"),
+            ("iacute", "í"),
+            ("Iacute", "Í"),
+            ("oacute", "ó"),
+            ("Oacute", "Ó"),
+            ("uacute", "ú"),
+            ("Uacute", "Ú"),
+            ("uuml", "ü"),
+            ("Uuml", "Ü"),
+            ("ntilde", "ñ"),
+            ("Ntilde", "Ñ"),
+            ("auml", "ä"),
+            ("Auml", "Ä"),
+            ("ouml", "ö"),
+            ("Ouml", "Ö"),
+            ("agrave", "à"),
+            ("Agrave", "À"),
+            ("egrave", "è"),
+            ("Egrave", "È"),
+            ("ograve", "ò"),
+            ("Ograve", "Ò"),
+            ("ugrave", "ù"),
+            ("Ugrave", "Ù"),
+            ("acirc", "â"),
+            ("Acirc", "Â"),
+            ("ecirc", "ê"),
+            ("Ecirc", "Ê"),
+            ("icirc", "î"),
+            ("Icirc", "Î"),
+            ("ocirc", "ô"),
+            ("Ocirc", "Ô"),
+            ("ucirc", "û"),
+            ("Ucirc", "Û"),
+            ("ccedil", "ç"),
+            ("Ccedil", "Ç"),
+            ("atilde", "ã"),
+            ("Atilde", "Ã"),
+            ("otilde", "õ"),
+            ("Otilde", "Õ"),
+            ("aring", "å"),
+            ("Aring", "Å"),
+            ("aelig", "æ"),
+            ("AElig", "Æ"),
+            ("oslash", "ø"),
+            ("Oslash", "Ø"),
+            ("oe", "œ"),
+            ("OE", "Œ"),
+            ("szlig", "ß"),
+            ("eth", "ð"),
+            ("ETH", "Ð"),
+            ("thorn", "þ"),
+            ("THORN", "Þ"),
+            // Tipográficas, espaciado y símbolos comunes.
+            ("ldquo", "\u{201c}"),
+            ("rdquo", "\u{201d}"),
+            ("lsquo", "\u{2018}"),
+            ("rsquo", "\u{2019}"),
+            ("sbquo", "\u{201a}"),
+            ("bdquo", "\u{201e}"),
+            ("oline", "\u{203e}"),
+            ("minus", "\u{2212}"),
+            ("shy", "\u{ad}"),
+            ("ensp", "\u{2002}"),
+            ("emsp", "\u{2003}"),
+            ("thinsp", "\u{2009}"),
+            ("zwj", "\u{200d}"),
+            ("zwnj", "\u{200c}"),
+            ("lrm", "\u{200e}"),
+            ("rlm", "\u{200f}"),
+            ("sup1", "\u{b9}"),
+            ("frac34", "\u{be}"),
+            ("iquest", "¿"),
+            ("iexcl", "¡"),
+            ("check", "✓"),
+            ("star", "★"),
+        ];
+        for (name, ch) in expected {
+            let input = format!("&{name};");
+            assert_eq!(
+                parse_inline(&input),
+                vec![InlineNode::Text((*ch).to_string())],
+                "la entidad &{name}; debe decodificarse"
+            );
+        }
+        // Mayúsculas y minúsculas son entidades distintas (HTML es case-sensitive).
+        assert_ne!(parse_inline("&Aacute;"), parse_inline("&aacute;"));
+        assert_eq!(parse_inline("&Aacute;"), vec![InlineNode::Text("Á".into())]);
+        // Las desconocidas siguen literales (lista cerrada).
+        assert_eq!(
+            parse_inline("&desconocida; &notanentity; &acute"),
+            vec![InlineNode::Text(
+                "&desconocida; &notanentity; &acute".into()
+            )]
+        );
+        // Las previas no regresan y las numéricas no cambian.
+        assert_eq!(
+            parse_inline("&amp; &lt; &#233; &#xE9;"),
+            vec![InlineNode::Text("& < é é".into())]
         );
     }
 }

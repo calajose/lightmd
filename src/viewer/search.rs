@@ -267,6 +267,53 @@ mod tests {
     use crate::parser::parse_inline;
 
     #[test]
+    fn test_comment_not_indexed_and_not_drawn() {
+        // FR-004 / A-76 (contracts/rendering-and-search.md §2): el comentario
+        // `%%…%%` no se dibuja ni se indexa; el texto visible queda continuo.
+        let palette = ThemePalette::light();
+        let nodes = parse_inline("Texto %%privado%% final");
+        let mut job = LayoutJob::default();
+        let mut counter = 0usize;
+        super::super::inline_render::append_inline_nodes(
+            &mut job,
+            &nodes,
+            14.0,
+            Default::default(),
+            &palette,
+            "",
+            None,
+            &mut counter,
+        );
+        let drawn = job_text(&job);
+        assert!(drawn.contains("Texto"), "dibujado: {drawn:?}");
+        assert!(drawn.contains("final"), "dibujado: {drawn:?}");
+        assert!(
+            !drawn.contains("privado"),
+            "el comentario no debe dibujarse: {drawn:?}"
+        );
+        assert!(!drawn.contains("%%"), "dibujado: {drawn:?}");
+        // Sin búsqueda, el índice del documento tampoco lo contiene.
+        let blocks = crate::parser::parse_markdown("Texto %%privado%% final");
+        assert!(!blocks[0].searchable_text().contains("privado"));
+        assert_eq!(blocks[0].searchable_text(), "Texto final");
+        // Y al buscar el texto del comentario no hay coincidencias dibujadas.
+        let nodes2 = parse_inline("Texto %%privado%% final");
+        let mut job2 = LayoutJob::default();
+        let mut counter2 = 0usize;
+        super::super::inline_render::append_inline_nodes(
+            &mut job2,
+            &nodes2,
+            14.0,
+            Default::default(),
+            &palette,
+            "privado",
+            None,
+            &mut counter2,
+        );
+        assert_eq!(counter2, 0, "el comentario no debe generar coincidencias");
+    }
+
+    #[test]
     fn test_append_text_with_search_handles_expanding_lowercase() {
         // A-01 / FR-001: `İ` (U+0130, 2 bytes) pasa a 3 bytes en minúsculas;
         // el mapeo byte→offset evita cortar un codepoint al marcar.

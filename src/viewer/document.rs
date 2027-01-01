@@ -262,6 +262,12 @@ impl MarkdownViewerApp {
             self.pending_scroll_to_block = self.footnote_ref_blocks.get(id).copied();
             return;
         }
+        // FR-003 / A-75: los clics de *wikilink* llegan con la sintaxis de
+        // origen como centinela (`[[destino]]`), igual que `#fn:` en las notas.
+        if let Some(inner) = target.strip_prefix("[[").and_then(|t| t.strip_suffix("]]")) {
+            self.open_wikilink(ctx, inner);
+            return;
+        }
 
         // US1 (A-56/A-57/A-58): toda apertura de enlace pasa por
         // `links::classify_link` antes de cualquier `open::that` (SC-001).
@@ -270,7 +276,41 @@ impl MarkdownViewerApp {
             .as_ref()
             .and_then(|p| p.parent().map(|d| d.to_path_buf()))
             .unwrap_or_default();
-        match crate::links::classify_link(target, &base_dir) {
+        let action = crate::links::classify_link(target, &base_dir);
+        self.apply_link_action(ctx, action);
+    }
+
+    /// Abre un *wikilink* de Obsidian con el flujo seguro de enlaces
+    /// (FR-003 / A-75; contracts/parser-and-blocks.md §3.2). `inner` es el
+    /// contenido entre `[[` y `]]`, sin alias. La resolución es local contra el
+    /// directorio del documento actual (sin índice global de bóveda); un destino
+    /// inexistente avisa en la barra de estado **sin modal** (asimetría
+    /// deliberada aceptada por el negocio, Q2, 2027-01-01).
+    pub fn open_wikilink(&mut self, ctx: &egui::Context, inner: &str) {
+        let link_target = crate::links::wikilink_link_target(inner);
+        if link_target.is_empty() {
+            self.status_text = "Wikilink sin destino".to_string();
+            return;
+        }
+        let base_dir = self
+            .current_file
+            .as_ref()
+            .and_then(|p| p.parent().map(|d| d.to_path_buf()))
+            .unwrap_or_default();
+        match crate::links::classify_link(&link_target, &base_dir) {
+            // Asimetría deliberada (FR-003): sin modal, aviso en la barra de
+            // estado. Los enlaces comunes conservan su modal `NotFound`.
+            LinkAction::NotFound(path) => {
+                self.status_text = format!("No existe la nota: {}", path.display());
+            }
+            other => self.apply_link_action(ctx, other),
+        }
+    }
+
+    /// Aplica una acción ya clasificada por `classify_link` (compartida por
+    /// enlaces comunes y *wikilinks*).
+    fn apply_link_action(&mut self, ctx: &egui::Context, action: LinkAction) {
+        match action {
             LinkAction::Internal(anchor) => {
                 self.pending_scroll_to_block = self.anchor_block_index(&anchor);
             }
@@ -688,6 +728,76 @@ mod tests {
             "Esquema de enlace no permitido: smb".to_string()
         );
         assert!(app.confirm_link_modal.is_none());
+    }
+
+    #[test]
+    fn test_open_wikilink_navigation_and_not_found_without_modal() {
+        // FR-003 / SC-003 / quickstart §4: bóveda temporal de wikilinks —
+        // existente abre en el visor, inexistente avisa SIN modal y las anclas
+        // no modales (A-03) siguen vigentes.
+        let base = std::env::temp_dir().join("lightmd_wikilink_vault_test");
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(base.join("sub")).unwrap();
+        std::fs::write(base.join("indice.md"), "# Índice\n").unwrap();
+        std::fs::write(base.join("destino.md"), "# Destino\n\n## Sección\n").unwrap();
+        std::fs::write(base.join("sub").join("Nota.md"), "# Nota en subcarpeta\n").unwrap();
+        let mut app = test_app();
+        app.current_file = Some(base.join("indice.md"));
+        let ctx = egui::Context::default();
+
+        // 1. Destino existente → abre dentro del visor.
+        app.open_wikilink(&ctx, "destino");
+        assert_eq!(
+            app.current_file.as_deref(),
+            Some(base.join("destino.md").as_path())
+        );
+
+        // 2. Subcarpeta y ancla → visor con desplazamiento pendiente.
+        app.current_file = Some(base.join("indice.md"));
+        app.pending_scroll_to_block = None;
+        app.open_wikilink(&ctx, "sub/Nota");
+        assert_eq!(
+            app.current_file.as_deref(),
+            Some(base.join("sub").join("Nota.md").as_path())
+        );
+        app.current_file = Some(base.join("indice.md"));
+        app.open_wikilink(&ctx, "destino#Sección");
+        assert_eq!(
+            app.current_file.as_deref(),
+            Some(base.join("destino.md").as_path())
+        );
+
+        // 3. Destino inexistente → aviso en la barra de estado, sin modal.
+        app.current_file = Some(base.join("indice.md"));
+        app.status_text.clear();
+        app.error_modal = None;
+        app.open_wikilink(&ctx, "inexistente");
+        assert!(
+            app.status_text.starts_with("No existe la nota"),
+            "status: {}",
+            app.status_text
+        );
+        assert!(app.error_modal.is_none());
+
+        // 4. Ancla interna inexistente → sin modal (A-03 preservado).
+        app.open_wikilink(&ctx, "#Uso-inexistente");
+        assert!(app.error_modal.is_none());
+
+        // 5. El centinela `[[…]]` del render llega por `open_link`.
+        app.current_file = Some(base.join("indice.md"));
+        app.open_link(&ctx, "[[destino]]");
+        assert_eq!(
+            app.current_file.as_deref(),
+            Some(base.join("destino.md").as_path())
+        );
+
+        // 6. Los enlaces comunes conservan su modal `NotFound`.
+        app.current_file = Some(base.join("indice.md"));
+        app.error_modal = None;
+        app.open_link(&ctx, "no_existe.md");
+        assert!(app.error_modal.is_some());
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]

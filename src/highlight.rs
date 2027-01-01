@@ -19,6 +19,8 @@ pub enum TokenKind {
     Comment,
     Operator,
     Punctuation,
+    /// Línea eliminada en un bloque `diff`/`patch` (FR-005 / A-78).
+    DiffDel,
 }
 
 /// Región clasificada del código, en bytes UTF-8.
@@ -39,6 +41,8 @@ enum HighlightMode {
     Generic,
     Shell,
     Markdown,
+    /// Bloques `diff`/`patch`: coloreado por líneas (FR-005 / A-78).
+    Diff,
 }
 
 /// Especificación interna de un lenguaje.
@@ -406,6 +410,16 @@ fn spec_for(language: &str) -> Option<LangSpec> {
             multiline_strings: true,
             mode: HighlightMode::Generic,
         },
+        "diff" => LangSpec {
+            line_comments: &[],
+            block_comments: None,
+            strings: &[],
+            keywords: &[],
+            types: &[],
+            case_insensitive: false,
+            multiline_strings: false,
+            mode: HighlightMode::Diff,
+        },
         "css" => LangSpec {
             line_comments: &[],
             block_comments: Some(("/*", "*/")),
@@ -444,6 +458,7 @@ pub fn normalize_language(language: &str) -> Option<String> {
         "markdown" | "md" => "markdown",
         "html" | "htm" | "xml" => "html",
         "css" => "css",
+        "diff" | "patch" => "diff",
         _ => return None,
     };
     Some(canonical.to_string())
@@ -469,6 +484,12 @@ pub fn highlight(language: &str, lines: &[String]) -> Option<Vec<Span>> {
 }
 
 fn lex(code: &str, spec: &LangSpec) -> Vec<Span> {
+    // Bloques `diff`/`patch`: cada línea completa recibe un único token según su
+    // primer carácter (FR-005 / A-78; data-model.md §3): `+` añadida, `-`
+    // eliminada, `@@` cabecera de fragmento, resto en plano.
+    if spec.mode == HighlightMode::Diff {
+        return lex_diff_lines(code);
+    }
     let bytes = code.as_bytes();
     let mut spans: Vec<Span> = Vec::new();
     let mut i = 0usize;
@@ -634,6 +655,30 @@ fn lex(code: &str, spec: &LangSpec) -> Vec<Span> {
         i += ch.len_utf8();
     }
 
+    spans
+}
+
+/// Coloreado por líneas de un bloque `diff`/`patch` (FR-005 / A-78). Los
+/// spans cubren la línea completa (sin el salto final) y nunca alteran el
+/// texto original.
+fn lex_diff_lines(code: &str) -> Vec<Span> {
+    let mut spans = Vec::new();
+    let mut offset = 0usize;
+    for line in code.split('\n') {
+        let start = offset;
+        let end = offset + line.len();
+        let kind = if line.starts_with('+') {
+            TokenKind::String
+        } else if line.starts_with('-') {
+            TokenKind::DiffDel
+        } else if line.starts_with("@@") {
+            TokenKind::Comment
+        } else {
+            TokenKind::Plain
+        };
+        push_span(&mut spans, start, end, kind);
+        offset = end + 1;
+    }
     spans
 }
 
@@ -922,6 +967,36 @@ mod tests {
         assert_eq!(normalize_language("c++").as_deref(), Some("c"));
         assert_eq!(normalize_language(""), None);
         assert_eq!(normalize_language("brainfuck"), None);
+    }
+
+    #[test]
+    fn test_diff_spans() {
+        // FR-005 / A-78 (contracts/parser-and-blocks.md §7): alias diff/patch y
+        // coloreado por líneas sin alterar el texto.
+        assert_eq!(normalize_language("diff").as_deref(), Some("diff"));
+        assert_eq!(normalize_language("patch").as_deref(), Some("diff"));
+        let lines: Vec<String> = ["+ añadida", "- borrada", "@@ hunk @@", "contexto"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        let spans = highlight("diff", &lines).expect("diff debe resaltarse");
+        assert_eq!(spans.len(), 4);
+        assert_eq!(spans[0].kind, TokenKind::String, "añadida → verde");
+        assert_eq!(spans[1].kind, TokenKind::DiffDel, "eliminada → rojo");
+        assert_eq!(spans[2].kind, TokenKind::Comment, "cabecera @@ → gris");
+        assert_eq!(spans[3].kind, TokenKind::Plain);
+        // Los rangos cubren las líneas completas sin tocar los saltos.
+        assert_eq!(spans[0].start, 0);
+        assert_eq!(spans[0].end, "+ añadida".len());
+        assert_eq!(spans[1].start, "+ añadida".len() + 1);
+        // Mismo resultado con el alias patch y con entrada vacía → None.
+        assert!(highlight("patch", &lines).is_some());
+        assert!(highlight("diff", &[]).is_none());
+        // Umbral de tamaño vigente.
+        let big: Vec<String> = (0..MAX_HIGHLIGHT_LINES + 1)
+            .map(|_| "x".to_string())
+            .collect();
+        assert!(highlight("diff", &big).is_none());
     }
 
     #[test]
